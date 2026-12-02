@@ -1,6 +1,7 @@
 package com.gymtracker.abc;
 
 import android.app.AlarmManager;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -10,6 +11,7 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 
 public final class RestTimerNotificationHelper {
 
@@ -17,11 +19,13 @@ public final class RestTimerNotificationHelper {
     public static final String KEY_ACTIVE = "active";
     public static final String KEY_END_TIME_MS = "endTimeMs";
     public static final String KEY_EXERCISE_NAME = "exerciseName";
+    public static final String KEY_SOUND_ENABLED = "soundEnabled";
+    public static final String KEY_LAST_EXPIRED_END_MS = "lastExpiredEndMs";
     public static final String KEY_LAST_ACTION = "lastAction";
     public static final String KEY_UPDATED_AT_MS = "updatedAtMs";
 
     public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing";
-    public static final String CHANNEL_DONE_ID = "gymtracker_rest_done";
+    public static final String CHANNEL_DONE_ID = "gymtracker_rest_done_v2";
 
     public static final int NOTIF_ONGOING_ID = 92001;
     public static final int NOTIF_DONE_ID = 92002;
@@ -30,7 +34,12 @@ public final class RestTimerNotificationHelper {
     public static final String ACTION_MINUS_15 = "com.gymtracker.abc.REST_MINUS_15";
     public static final String ACTION_PLUS_15 = "com.gymtracker.abc.REST_PLUS_15";
     public static final String ACTION_STOP = "com.gymtracker.abc.REST_STOP";
+    public static final String ACTION_STOP_ALARM = "com.gymtracker.abc.REST_STOP_ALARM";
     public static final String ACTION_TIMER_EXPIRED = "com.gymtracker.abc.REST_EXPIRED";
+
+    public static final String EXTRA_END_TIME_MS = "extra_end_time_ms";
+    public static final String EXTRA_EXERCISE_NAME = "extra_exercise_name";
+    public static final String EXTRA_SOUND_ENABLED = "extra_sound_enabled";
 
     private RestTimerNotificationHelper() {}
 
@@ -48,6 +57,7 @@ public final class RestTimerNotificationHelper {
         ongoing.setShowBadge(false);
         ongoing.setSound(null, null);
         ongoing.enableVibration(false);
+        ongoing.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ongoing);
 
         NotificationChannel done = new NotificationChannel(
@@ -55,26 +65,19 @@ public final class RestTimerNotificationHelper {
             "Fine Recupero",
             NotificationManager.IMPORTANCE_HIGH
         );
-        done.setDescription("Avviso alla scadenza del recupero");
-        done.enableVibration(true);
+        done.setDescription("Avviso alla scadenza del recupero (audio gestito da GymTracker)");
+        // Audio e vibrazione gestiti dal RestAlarmPlayer su flusso sveglia/media
+        done.setSound(null, null);
+        done.enableVibration(false);
+        done.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(done);
     }
 
-    public static void showOrUpdateCountdown(Context ctx, long endTimeMs, String exerciseName, boolean clearAction) {
+    public static Notification buildOngoingNotification(Context ctx, long endTimeMs, String exerciseName) {
         ensureChannels(ctx);
         String safeName = exerciseName == null ? "" : exerciseName.trim();
-
-        SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_ACTIVE, true)
-            .putLong(KEY_END_TIME_MS, endTimeMs)
-            .putString(KEY_EXERCISE_NAME, safeName);
-        if (clearAction) {
-            ed.putString(KEY_LAST_ACTION, "");
-        }
-        ed.apply();
-
         String title = safeName.isEmpty() ? "Recupero in corso" : "Recupero · " + safeName;
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
+        return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
             .setSmallIcon(ctx.getApplicationInfo().icon)
             .setContentTitle(title)
             .setContentText("Controlla o regola il recupero")
@@ -91,21 +94,135 @@ public final class RestTimerNotificationHelper {
             .setContentIntent(buildOpenAppIntent(ctx))
             .addAction(0, "-15s", buildActionIntent(ctx, ACTION_MINUS_15, 92011))
             .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
-            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92013));
+            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92013))
+            .build();
+    }
+
+    public static Notification buildFinishedNotification(Context ctx, String exerciseName) {
+        ensureChannels(ctx);
+        String safeName = exerciseName == null ? "" : exerciseName.trim();
+        String body = safeName.isEmpty()
+            ? "Pronto per la prossima serie!"
+            : "Pronto per la prossima serie: " + safeName;
+
+        return new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
+            .setSmallIcon(ctx.getApplicationInfo().icon)
+            .setContentTitle("✅ Recupero completato!")
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(buildOpenAppIntent(ctx))
+            .setDeleteIntent(buildActionIntent(ctx, ACTION_STOP_ALARM, 92015))
+            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP_ALARM, 92014))
+            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
+            .build();
+    }
+
+    public static void startCountdownService(
+        Context ctx,
+        long endTimeMs,
+        String exerciseName,
+        boolean soundEnabled,
+        boolean clearAction
+    ) {
+        ensureChannels(ctx);
+        String safeName = exerciseName == null ? "" : exerciseName.trim();
+
+        SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ACTIVE, true)
+            .putLong(KEY_END_TIME_MS, endTimeMs)
+            .putString(KEY_EXERCISE_NAME, safeName)
+            .putBoolean(KEY_SOUND_ENABLED, soundEnabled);
+        if (clearAction) {
+            ed.putString(KEY_LAST_ACTION, "");
+        }
+        ed.apply();
 
         NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
         nm.cancel(NOTIF_DONE_ID);
-        try {
-            nm.notify(NOTIF_ONGOING_ID, builder.build());
-        } catch (SecurityException ignored) {
-            // Permesso POST_NOTIFICATIONS non ancora concesso su Android 13+
-        }
 
-        scheduleExactAlarm(ctx, endTimeMs);
+        Intent svcIntent = new Intent(ctx, RestTimerService.class);
+        svcIntent.setAction(RestTimerService.ACTION_SVC_START);
+        svcIntent.putExtra(EXTRA_END_TIME_MS, endTimeMs);
+        svcIntent.putExtra(EXTRA_EXERCISE_NAME, safeName);
+        svcIntent.putExtra(EXTRA_SOUND_ENABLED, soundEnabled);
+
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
+        } catch (RuntimeException ignored) {
+            // Fallback se il sistema impedisce FGS dal background
+            try {
+                nm.notify(NOTIF_ONGOING_ID, buildOngoingNotification(ctx, endTimeMs, safeName));
+            } catch (SecurityException ignoredSec) {}
+            scheduleExactAlarm(ctx, endTimeMs);
+        }
+    }
+
+    public static void triggerExpiredService(
+        Context ctx,
+        long targetEndMs,
+        String exerciseName,
+        boolean soundEnabled
+    ) {
+        ensureChannels(ctx);
+        String safeName = exerciseName == null ? "" : exerciseName.trim();
+
+        Intent svcIntent = new Intent(ctx, RestTimerService.class);
+        svcIntent.setAction(RestTimerService.ACTION_SVC_EXPIRED);
+        svcIntent.putExtra(EXTRA_END_TIME_MS, targetEndMs);
+        svcIntent.putExtra(EXTRA_EXERCISE_NAME, safeName);
+        svcIntent.putExtra(EXTRA_SOUND_ENABLED, soundEnabled);
+
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
+        } catch (RuntimeException ignored) {
+            // Fallback diretto se startForegroundService viene bloccato dall'OEM
+            long now = System.currentTimeMillis();
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ACTIVE, false)
+                .putLong(KEY_END_TIME_MS, 0L)
+                .putLong(KEY_LAST_EXPIRED_END_MS, targetEndMs > 0L ? targetEndMs : now)
+                .putString(KEY_LAST_ACTION, "expired")
+                .putLong(KEY_UPDATED_AT_MS, now)
+                .apply();
+            NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
+            nm.cancel(NOTIF_ONGOING_ID);
+            try {
+                nm.notify(NOTIF_DONE_ID, buildFinishedNotification(ctx, safeName));
+            } catch (SecurityException ignoredSec) {}
+            RestAlarmPlayer.startLoop(
+                ctx.getApplicationContext(),
+                soundEnabled,
+                soundEnabled ? 30000L : 1500L,
+                null
+            );
+            RestTimerPlugin.emitAction("expired", 0L, now, soundEnabled);
+        }
+    }
+
+    public static void stopAlarmOnly(Context ctx) {
+        RestAlarmPlayer.stop(ctx);
+        try {
+            ctx.stopService(new Intent(ctx, RestTimerService.class));
+        } catch (Throwable ignored) {}
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_DONE_ID);
+
+        long now = System.currentTimeMillis();
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_ACTION, "alarm_ended")
+            .putLong(KEY_UPDATED_AT_MS, now)
+            .apply();
     }
 
     public static void cancelCountdown(Context ctx, boolean clearAction) {
         cancelExactAlarm(ctx);
+        RestAlarmPlayer.stop(ctx);
+        try {
+            ctx.stopService(new Intent(ctx, RestTimerService.class));
+        } catch (Throwable ignored) {}
+
         SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_ACTIVE, false)
             .putLong(KEY_END_TIME_MS, 0L);
@@ -119,40 +236,7 @@ public final class RestTimerNotificationHelper {
         nm.cancel(NOTIF_DONE_ID);
     }
 
-    public static void showFinishedNotification(Context ctx, String exerciseName) {
-        ensureChannels(ctx);
-        cancelExactAlarm(ctx);
-        String safeName = exerciseName == null ? "" : exerciseName.trim();
-
-        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_ACTIVE, false)
-            .putLong(KEY_END_TIME_MS, 0L)
-            .apply();
-
-        String body = safeName.isEmpty()
-            ? "Pronto per la prossima serie!"
-            : "Pronto per la prossima serie: " + safeName;
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
-            .setSmallIcon(ctx.getApplicationInfo().icon)
-            .setContentTitle("✅ Recupero completato!")
-            .setContentText(body)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(buildOpenAppIntent(ctx))
-            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012));
-
-        NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
-        nm.cancel(NOTIF_ONGOING_ID);
-        try {
-            nm.notify(NOTIF_DONE_ID, builder.build());
-        } catch (SecurityException ignored) {
-        }
-    }
-
-    private static PendingIntent buildOpenAppIntent(Context ctx) {
+    public static PendingIntent buildOpenAppIntent(Context ctx) {
         Intent openIntent = new Intent(ctx, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(
@@ -174,29 +258,36 @@ public final class RestTimerNotificationHelper {
         );
     }
 
-    private static void scheduleExactAlarm(Context ctx, long endTimeMs) {
+    public static void scheduleExactAlarm(Context ctx, long endTimeMs) {
         if (endTimeMs <= System.currentTimeMillis() + 500L) return;
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
-        PendingIntent pi = buildActionIntent(ctx, ACTION_TIMER_EXPIRED, ALARM_REQUEST_CODE);
+
+        Intent alarmIntent = new Intent(ctx, RestTimerActionReceiver.class);
+        alarmIntent.setAction(ACTION_TIMER_EXPIRED);
+        alarmIntent.putExtra(EXTRA_END_TIME_MS, endTimeMs);
+        PendingIntent pi = PendingIntent.getBroadcast(
+            ctx,
+            ALARM_REQUEST_CODE,
+            alarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
-                } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+                AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(endTimeMs, buildOpenAppIntent(ctx));
+                am.setAlarmClock(info, pi);
             } else {
-                am.setExact(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
             }
         } catch (SecurityException ignored) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
+            try {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, pi);
+            } catch (SecurityException ignoredInner) {}
         }
     }
 
-    private static void cancelExactAlarm(Context ctx) {
+    public static void cancelExactAlarm(Context ctx) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         am.cancel(buildActionIntent(ctx, ACTION_TIMER_EXPIRED, ALARM_REQUEST_CODE));

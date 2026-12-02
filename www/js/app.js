@@ -6,7 +6,7 @@
 
   const S = global.GymStorage;
   const T = global.GymTimers;
-  const APP_BUILD = "2026-11-27.5";
+  const APP_BUILD = "2026-12-02.1";
 
   let state = null;
   let currentTab = "train";
@@ -14,6 +14,12 @@
   let selectedProgressMetric = "orm"; // "orm" | "maxWeight" | "volume"
   let weeklyScope = "week"; // "week" | "month" | "year" | "all"
   let selectedHistoryRoutine = "ALL";
+  const _initCalDate = new Date();
+  let calendarYear = _initCalDate.getFullYear();
+  let calendarMonth = _initCalDate.getMonth();
+  let selectedCalendarDateKey = `${_initCalDate.getFullYear()}-${String(_initCalDate.getMonth() + 1).padStart(2, "0")}-${String(_initCalDate.getDate()).padStart(2, "0")}`;
+  let extAutoSyncTimerId = null;
+  let extAutoSyncInFlight = false;
   const collapsedExerciseIds = new Set();
   let recoveryBannerDismissed = false;
   let toastTimer = null;
@@ -90,6 +96,41 @@
     }
   }
 
+  function formatTimeIT(isoStr) {
+    try {
+      return new Date(isoStr).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function toLocalDateKey(isoStr) {
+    const d = isoStr ? new Date(isoStr) : new Date();
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function toDatetimeLocalValue(isoStr) {
+    const d = isoStr ? new Date(isoStr) : new Date();
+    if (Number.isNaN(d.getTime())) return "";
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const min = String(d.getMinutes()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+  }
+
+  function parseDatetimeLocalToISO(val, fallbackISO) {
+    if (val && typeof val === "string") {
+      const parsed = new Date(val);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    }
+    return fallbackISO || new Date().toISOString();
+  }
+
   function getFocusBadgeClass(focus) {
     const f = String(focus || "").toLowerCase();
     if (f.includes("forza")) return "badge-forza";
@@ -106,9 +147,28 @@
     return null;
   }
 
-  function persist() {
+  function getRoutineBadgeMeta(routineName) {
+    const name = String(routineName || "Seduta").trim();
+    const match = /\bscheda\s+([a-z0-9]+)/i.exec(name);
+    const shortTag = match ? match[1].toUpperCase() : name.slice(0, 6);
+    const lower = name.toLowerCase();
+    let colorClass = "cal-c0";
+    if (lower.includes("scheda b")) colorClass = "cal-c1";
+    else if (lower.includes("scheda c")) colorClass = "cal-c2";
+    else if (lower.includes("scheda a")) colorClass = "cal-c0";
+    else {
+      let hash = 0;
+      for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+      colorClass = `cal-c${hash % 5}`;
+    }
+    return { shortTag, colorClass, fullName: name };
+  }
+
+  function persist(skipExternalSync) {
     if (!S.saveState(state)) {
       showToast("Impossibile salvare in memoria locale", "danger");
+    } else if (!skipExternalSync) {
+      scheduleExternalAutoSync();
     }
   }
 
@@ -1447,11 +1507,12 @@
             <span id="sessionClockDot" class="session-dot"></span>
             <div>
               <div class="session-timer-label">Durata seduta</div>
-              <div id="sessionClockDisplay" class="session-timer-value">${formatDuration(T.getSessionElapsedSec())}</div>
+              <div id="sessionClockDisplay" class="session-timer-value" style="cursor:pointer;" title="Tocca per modificare la durata">${formatDuration(T.getSessionElapsedSec())}</div>
             </div>
           </div>
           <div class="session-timer-actions">
             <button type="button" id="btnSessionTimerToggle" class="rest-btn">Avvia</button>
+            <button type="button" id="btnSessionTimerEdit" class="rest-btn" title="Modifica durata seduta">✏️</button>
             <button type="button" id="btnSessionTimerReset" class="rest-btn">Reset</button>
           </div>
         </div>
@@ -1491,6 +1552,11 @@
       T.resetSessionTimer();
       updateTimersUI();
     });
+
+    const editClockBtn = document.getElementById("btnSessionTimerEdit");
+    const clockDispEl = document.getElementById("sessionClockDisplay");
+    if (editClockBtn) editClockBtn.addEventListener("click", () => openEditActiveSessionDurationModal(routine.id));
+    if (clockDispEl) clockDispEl.addEventListener("click", () => openEditActiveSessionDurationModal(routine.id));
 
     const notesInput = document.getElementById("sessionNotesInput");
     notesInput.value = draft.note || "";
@@ -2286,7 +2352,10 @@
     }
 
     const noteText = (draft.note || "").trim();
-    const durationSec = T.getSessionElapsedSec();
+    const initialDurationSec = T.getSessionElapsedSec();
+    const initH = Math.floor(initialDurationSec / 3600);
+    const initM = Math.floor((initialDurationSec % 3600) / 60);
+    const defaultDateVal = toDatetimeLocalValue(new Date().toISOString());
     const prHtml = newPrItems.length > 0 ? `
       <div class="pr-summary-box">
         <div style="font-weight:800; margin-bottom:4px;">🏆 Nuovi Record Personali battuti!</div>
@@ -2300,19 +2369,40 @@
       title: "Salva Allenamento",
       bodyHtml: `
         <p style="margin-top:0; color:var(--text-muted); font-size:0.9rem;">
-          Confermi il salvataggio della seduta nello storico locale? La bozza attiva verrà ripulita per il prossimo allenamento.
+          Confermi il salvataggio della seduta? Puoi anche correggere durata e orario prima di salvare.
         </p>
-        <div class="card" style="background:var(--bg); margin-bottom:0;">
+        <div class="card" style="background:var(--bg); margin-bottom:12px;">
           <div style="font-weight:800; margin-bottom:8px;">${esc(routine.name)}</div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:0.85rem;">
             <div>Esercizi: <strong>${completedExercises.length}</strong></div>
             <div>Serie allenanti: <strong>${totalSets}</strong></div>
             <div>Volume: <strong>${formatInt(totalVolume)} kg</strong></div>
             <div>Miglior 1RM: <strong>${best1RM > 0 ? formatDec(best1RM) + " kg" : "—"}</strong></div>
-            ${durationSec > 0 ? `<div>Durata: <strong>${formatDuration(durationSec)}</strong></div>` : ""}
           </div>
           ${prHtml}
           ${noteText ? `<div class="session-note-highlight" style="margin:10px 0 0;">📝 ${esc(noteText)}</div>` : ""}
+        </div>
+
+        <div class="form-row-2" style="margin-bottom:10px;">
+          <div>
+            <label class="form-label" for="mSaveDurH">Durata — Ore</label>
+            <input id="mSaveDurH" class="input-field" type="number" min="0" max="12" step="1" inputmode="numeric" value="${initH}" />
+          </div>
+          <div>
+            <label class="form-label" for="mSaveDurM">Minuti</label>
+            <input id="mSaveDurM" class="input-field" type="number" min="0" max="59" step="1" inputmode="numeric" value="${initM}" />
+          </div>
+        </div>
+        <div class="duration-chips-row" style="margin-bottom:12px;">
+          <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="45">45m</button>
+          <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="60">1h</button>
+          <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="75">1h 15m</button>
+          <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="90">1h 30m</button>
+          <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="120">2h</button>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="mSaveDateTime">Data e ora fine seduta</label>
+          <input id="mSaveDateTime" class="input-field" type="datetime-local" value="${esc(defaultDateVal)}" />
         </div>
       `,
       buttons: [
@@ -2321,6 +2411,10 @@
           label: "Salva Seduta",
           className: "btn-success",
           onClick: () => {
+            const hVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSaveDurH").value)));
+            const mVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSaveDurM").value)));
+            const editedDurationSec = hVal * 3600 + mVal * 60;
+            const dateISO = parseDatetimeLocalToISO(document.getElementById("mSaveDateTime").value, new Date().toISOString());
             if (draft.pendingDefaultWeight) {
               routine.exercises.forEach(ex => {
                 const pw = draft.pendingDefaultWeight[ex.id];
@@ -2329,28 +2423,97 @@
             }
             state.history.unshift({
               id: S.uid("sess"),
-              dateISO: new Date().toISOString(),
+              dateISO,
               routineId: routine.id,
               routineName: routine.name,
-              durationSec,
+              durationSec: editedDurationSec,
               totalSets,
               totalVolume: Math.round(totalVolume),
               best1RM,
               note: noteText,
               exercises: completedExercises
             });
+            selectedCalendarDateKey = toLocalDateKey(dateISO) || selectedCalendarDateKey;
             delete state.drafts[routine.id];
             T.closeRestTimer();
             T.resetSessionTimer();
             state.activeSession.routineId = null;
             recoveryBannerDismissed = true;
             persist();
+            flushExternalAutoSync();
             renderRecoveryBanner();
             renderTrainView();
             showToast("Allenamento salvato nello storico!", "success");
           }
         }
       ]
+    });
+
+    document.querySelectorAll(".js-save-dur-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const totMin = parseInt(btn.dataset.min, 10) || 60;
+        const hEl = document.getElementById("mSaveDurH");
+        const mEl = document.getElementById("mSaveDurM");
+        if (hEl) hEl.value = String(Math.floor(totMin / 60));
+        if (mEl) mEl.value = String(totMin % 60);
+      });
+    });
+  }
+
+  function openEditActiveSessionDurationModal(routineId) {
+    const currSec = T.getSessionElapsedSec();
+    const currH = Math.floor(currSec / 3600);
+    const currM = Math.floor((currSec % 3600) / 60);
+
+    openModal({
+      title: "Modifica Durata Seduta",
+      bodyHtml: `
+        <p style="margin-top:0; color:var(--text-muted); font-size:0.88rem;">
+          Imposta manualmente il tempo trascorso (utile se hai dimenticato di fermare o avviare il timer).
+        </p>
+        <div class="form-row-2" style="margin-bottom:10px;">
+          <div>
+            <label class="form-label" for="mActDurH">Ore</label>
+            <input id="mActDurH" class="input-field" type="number" min="0" max="12" step="1" inputmode="numeric" value="${currH}" />
+          </div>
+          <div>
+            <label class="form-label" for="mActDurM">Minuti</label>
+            <input id="mActDurM" class="input-field" type="number" min="0" max="59" step="1" inputmode="numeric" value="${currM}" />
+          </div>
+        </div>
+        <div class="duration-chips-row">
+          <button type="button" class="duration-chip-btn js-act-dur-chip" data-min="45">45m</button>
+          <button type="button" class="duration-chip-btn js-act-dur-chip" data-min="60">1h</button>
+          <button type="button" class="duration-chip-btn js-act-dur-chip" data-min="75">1h 15m</button>
+          <button type="button" class="duration-chip-btn js-act-dur-chip" data-min="90">1h 30m</button>
+          <button type="button" class="duration-chip-btn js-act-dur-chip" data-min="120">2h</button>
+        </div>
+      `,
+      buttons: [
+        { label: "Annulla", className: "btn-secondary" },
+        {
+          label: "Applica durata",
+          className: "btn-success",
+          onClick: () => {
+            const h = Math.max(0, Math.round(S.parseNum(document.getElementById("mActDurH").value)));
+            const m = Math.max(0, Math.round(S.parseNum(document.getElementById("mActDurM").value)));
+            const nextSec = h * 3600 + m * 60;
+            T.setSessionElapsedSec(nextSec, routineId);
+            updateTimersUI();
+            showToast(`Durata seduta impostata a ${formatDuration(nextSec)}`, "success");
+          }
+        }
+      ]
+    });
+
+    document.querySelectorAll(".js-act-dur-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const totMin = parseInt(btn.dataset.min, 10) || 60;
+        const hEl = document.getElementById("mActDurH");
+        const mEl = document.getElementById("mActDurM");
+        if (hEl) hEl.value = String(Math.floor(totMin / 60));
+        if (mEl) mEl.value = String(totMin % 60);
+      });
     });
   }
 
@@ -3732,6 +3895,11 @@
   }
 
   function openEditSessionModal(sess) {
+    const durSec = Math.max(0, parseInt(sess.durationSec, 10) || 0);
+    const durH = Math.floor(durSec / 3600);
+    const durM = Math.floor((durSec % 3600) / 60);
+    const dtVal = toDatetimeLocalValue(sess.dateISO);
+
     const exercisesHtml = (sess.exercises || []).map((ex, exIdx) => `
       <div class="edit-sess-ex-box">
         <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">${esc(ex.name)}</div>
@@ -3754,8 +3922,25 @@
       title: `Modifica Seduta · ${formatDateIT(sess.dateISO)}`,
       bodyHtml: `
         <div class="form-group">
-          <label class="form-label" for="mSessDurationMin">Durata seduta (minuti)</label>
-          <input id="mSessDurationMin" class="input-field" type="number" min="0" step="1" inputmode="numeric" value="${Math.round((sess.durationSec || 0) / 60)}" />
+          <label class="form-label" for="mSessDateTime">Data e orario seduta</label>
+          <input id="mSessDateTime" class="input-field" type="datetime-local" value="${esc(dtVal)}" />
+        </div>
+        <div class="form-row-2" style="margin-bottom:8px;">
+          <div>
+            <label class="form-label" for="mSessDurH">Durata — Ore</label>
+            <input id="mSessDurH" class="input-field" type="number" min="0" max="12" step="1" inputmode="numeric" value="${durH}" />
+          </div>
+          <div>
+            <label class="form-label" for="mSessDurM">Minuti</label>
+            <input id="mSessDurM" class="input-field" type="number" min="0" max="59" step="1" inputmode="numeric" value="${durM}" />
+          </div>
+        </div>
+        <div class="duration-chips-row" style="margin-bottom:12px;">
+          <button type="button" class="duration-chip-btn js-es-dur-chip" data-min="45">45m</button>
+          <button type="button" class="duration-chip-btn js-es-dur-chip" data-min="60">1h</button>
+          <button type="button" class="duration-chip-btn js-es-dur-chip" data-min="75">1h 15m</button>
+          <button type="button" class="duration-chip-btn js-es-dur-chip" data-min="90">1h 30m</button>
+          <button type="button" class="duration-chip-btn js-es-dur-chip" data-min="120">2h</button>
         </div>
         <div class="form-group">
           <label class="form-label" for="mSessNote">Note di seduta</label>
@@ -3769,8 +3954,10 @@
           label: "Salva Modifiche",
           className: "btn-success",
           onClick: () => {
-            const durMin = Math.max(0, Math.round(S.parseNum(document.getElementById("mSessDurationMin").value)));
-            sess.durationSec = durMin * 60;
+            sess.dateISO = parseDatetimeLocalToISO(document.getElementById("mSessDateTime").value, sess.dateISO);
+            const hVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSessDurH").value)));
+            const mVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSessDurM").value)));
+            sess.durationSec = hVal * 3600 + mVal * 60;
             sess.note = document.getElementById("mSessNote").value.trim();
             let totalVolume = 0;
             let best1RM = 0;
@@ -3834,12 +4021,244 @@
               });
             });
 
+            selectedCalendarDateKey = toLocalDateKey(sess.dateISO) || selectedCalendarDateKey;
             persist();
             renderProgressView();
+            if (currentTab === "calendar") renderCalendarView();
             showToast("Seduta aggiornata!", "success");
           }
         }
       ]
+    });
+
+    document.querySelectorAll(".js-es-dur-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const totMin = parseInt(btn.dataset.min, 10) || 60;
+        const hEl = document.getElementById("mSessDurH");
+        const mEl = document.getElementById("mSessDurM");
+        if (hEl) hEl.value = String(Math.floor(totMin / 60));
+        if (mEl) mEl.value = String(totMin % 60);
+      });
+    });
+  }
+
+  /* ========================================================================
+     SEZIONE CALENDARIO ALLENAMENTI
+     ======================================================================== */
+  function renderCalendarView() {
+    const headerCard = document.getElementById("calendarHeaderCard");
+    const gridCard = document.getElementById("calendarGridCard");
+    const detailEl = document.getElementById("calendarDayDetail");
+    if (!headerCard || !gridCard || !detailEl) return;
+
+    const monthDate = new Date(calendarYear, calendarMonth, 1);
+    const monthLabel = monthDate.toLocaleDateString("it-IT", { month: "long", year: "numeric" });
+    const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
+    const firstWeekdayMon0 = (monthDate.getDay() + 6) % 7; // 0 = Lun, 6 = Dom
+    const todayKey = toLocalDateKey(new Date().toISOString());
+
+    const byDate = new Map();
+    const monthPrefix = `${calendarYear}-${String(calendarMonth + 1).padStart(2, "0")}-`;
+    const legendMap = new Map();
+    let monthSessionsCount = 0;
+    let monthVolume = 0;
+    let monthDurationSec = 0;
+
+    getSortedHistoryDesc().forEach(sess => {
+      const key = toLocalDateKey(sess.dateISO);
+      if (!key) return;
+      if (!byDate.has(key)) byDate.set(key, []);
+      byDate.get(key).push(sess);
+      if (key.startsWith(monthPrefix)) {
+        monthSessionsCount++;
+        monthVolume += Math.round(S.parseNum(sess.totalVolume));
+        monthDurationSec += Math.max(0, parseInt(sess.durationSec, 10) || 0);
+        const meta = getRoutineBadgeMeta(sess.routineName);
+        if (!legendMap.has(meta.fullName)) legendMap.set(meta.fullName, meta);
+      }
+    });
+
+    headerCard.innerHTML = `
+      <div class="card">
+        <div class="cal-header">
+          <button type="button" id="calPrevMonth" class="btn-icon" aria-label="Mese precedente">◀</button>
+          <div class="cal-month-title">${esc(monthLabel)}</div>
+          <div class="cal-nav-group">
+            <button type="button" id="calTodayBtn" class="btn btn-secondary btn-sm">Oggi</button>
+            <button type="button" id="calNextMonth" class="btn-icon" aria-label="Mese successivo">▶</button>
+          </div>
+        </div>
+        <div class="kpi-grid-3">
+          <div class="kpi-card">
+            <div class="kpi-value green">${monthSessionsCount}</div>
+            <div class="kpi-label">Sedute mese</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">${formatInt(monthVolume)} kg</div>
+            <div class="kpi-label">Volume mese</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value pr">${monthDurationSec > 0 ? Math.round(monthDurationSec / 60) + "m" : "—"}</div>
+            <div class="kpi-label">Tempo totale</div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const weekdays = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
+    const cells = [];
+    for (let i = 0; i < firstWeekdayMon0; i++) {
+      cells.push(`<div class="cal-cell is-empty" aria-hidden="true"></div>`);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateKey = `${monthPrefix}${String(day).padStart(2, "0")}`;
+      const daySessions = byDate.get(dateKey) || [];
+      const isToday = dateKey === todayKey;
+      const isSelected = dateKey === selectedCalendarDateKey;
+      const chipsHtml = daySessions.slice(0, 2).map(s => {
+        const meta = getRoutineBadgeMeta(s.routineName);
+        return `<span class="cal-routine-chip ${meta.colorClass}">${esc(meta.shortTag)}</span>`;
+      }).join("") + (daySessions.length > 2 ? `<span class="cal-routine-chip cal-c4">+${daySessions.length - 2}</span>` : "");
+
+      cells.push(`
+        <button type="button"
+          class="cal-cell ${daySessions.length ? "has-workout" : ""} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}"
+          data-datekey="${dateKey}">
+          <span class="cal-day-num">${day}</span>
+          ${daySessions.length ? `<div class="cal-chips-stack">${chipsHtml}</div>` : ""}
+        </button>
+      `);
+    }
+
+    const legendHtml = legendMap.size > 0
+      ? `<div class="cal-legend">${Array.from(legendMap.values()).map(m =>
+          `<span class="cal-legend-item ${m.colorClass}">${esc(m.shortTag)} · ${esc(m.fullName)}</span>`
+        ).join("")}</div>`
+      : "";
+
+    gridCard.innerHTML = `
+      <div class="card">
+        <div class="cal-weekdays">${weekdays.map(w => `<div class="cal-weekday">${w}</div>`).join("")}</div>
+        <div class="cal-grid">${cells.join("")}</div>
+        ${legendHtml}
+      </div>
+    `;
+
+    document.getElementById("calPrevMonth").addEventListener("click", () => {
+      calendarMonth--;
+      if (calendarMonth < 0) { calendarMonth = 11; calendarYear--; }
+      renderCalendarView();
+    });
+    document.getElementById("calNextMonth").addEventListener("click", () => {
+      calendarMonth++;
+      if (calendarMonth > 11) { calendarMonth = 0; calendarYear++; }
+      renderCalendarView();
+    });
+    document.getElementById("calTodayBtn").addEventListener("click", () => {
+      const now = new Date();
+      calendarYear = now.getFullYear();
+      calendarMonth = now.getMonth();
+      selectedCalendarDateKey = toLocalDateKey(now.toISOString());
+      renderCalendarView();
+    });
+    gridCard.querySelectorAll(".cal-cell[data-datekey]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedCalendarDateKey = btn.dataset.datekey;
+        renderCalendarView();
+      });
+    });
+
+    const selectedSessions = byDate.get(selectedCalendarDateKey) || [];
+    const selLabel = selectedCalendarDateKey
+      ? new Date(selectedCalendarDateKey + "T12:00:00").toLocaleDateString("it-IT", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })
+      : "";
+
+    if (!selectedSessions.length) {
+      detailEl.innerHTML = `
+        <div class="card empty-state" style="padding:18px 14px;">
+          <div style="font-weight:800; color:var(--text); margin-bottom:4px; text-transform:capitalize;">${esc(selLabel)}</div>
+          <div>Nessuna seduta registrata in questa giornata.</div>
+        </div>
+      `;
+      return;
+    }
+
+    detailEl.innerHTML = `
+      <div style="margin: 12px 2px 8px; font-weight:800; font-size:0.95rem; text-transform:capitalize;">
+        📅 ${esc(selLabel)} (${selectedSessions.length})
+      </div>
+      ${selectedSessions.map(sess => {
+        const meta = getRoutineBadgeMeta(sess.routineName);
+        const timeStr = formatTimeIT(sess.dateISO);
+        return `
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;">
+              <div>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span class="badge ${meta.colorClass}">${esc(sess.routineName)}</span>
+                  ${timeStr ? `<span style="font-size:0.76rem; color:var(--text-muted);">ore ${esc(timeStr)}</span>` : ""}
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-muted); margin-top:4px;">
+                  ${sess.totalSets || 0} serie · Volume ${formatInt(sess.totalVolume || 0)} kg${sess.durationSec > 0 ? " · ⏱️ " + formatDuration(sess.durationSec) : ""}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button type="button" class="btn btn-secondary btn-sm js-cal-edit" data-sid="${esc(sess.id)}">Modifica</button>
+                <button type="button" class="btn btn-danger btn-sm js-cal-del" data-sid="${esc(sess.id)}">Elimina</button>
+              </div>
+            </div>
+            ${sess.note ? `<div class="session-note-highlight"><strong>📝 Note:</strong><br/>${esc(sess.note)}</div>` : ""}
+            ${(sess.exercises || []).map(ex => `
+              <div class="history-ex-block">
+                <div style="font-weight:800; font-size:0.86rem;">${esc(ex.name)}</div>
+                <div class="history-set-chips">
+                  ${(ex.sets || []).map((s, idx) => {
+                    const orm = s.warmup ? 0 : (s.orm != null ? S.parseNum(s.orm) : S.calcEpley1RM(s.weight, s.reps));
+                    const rirBadge = s.warmup ? "Riscald." : (s.rir && s.rir !== "-" ? `RIR ${esc(s.rir)}` : "RIR —");
+                    return `
+                      <div class="history-set-line">
+                        <span><strong>${s.warmup ? "W" : "#" + (idx + 1)}</strong> · ${formatDec(s.weight)} kg × ${s.reps}</span>
+                        <span style="color:var(--text-muted);">${rirBadge}</span>
+                        <span style="color:#fbbf24; font-weight:800;">${s.warmup ? "Warm-up" : (orm > 0 ? "1RM " + formatDec(orm) + " kg" : "—")}</span>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      }).join("")}
+    `;
+
+    detailEl.querySelectorAll(".js-cal-edit").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sess = state.history.find(s => s.id === btn.dataset.sid);
+        if (sess) openEditSessionModal(sess);
+      });
+    });
+
+    detailEl.querySelectorAll(".js-cal-del").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sid = btn.dataset.sid;
+        openModal({
+          title: "Elimina Seduta",
+          bodyHtml: `<p style="margin:0; color:var(--text-muted);">Vuoi rimuovere definitivamente questa seduta dallo storico?</p>`,
+          buttons: [
+            { label: "Annulla", className: "btn-secondary" },
+            {
+              label: "Elimina",
+              className: "btn-danger",
+              onClick: () => {
+                state.history = state.history.filter(s => s.id !== sid);
+                persist();
+                renderCalendarView();
+                showToast("Seduta eliminata dallo storico");
+              }
+            }
+          ]
+        });
+      });
     });
   }
 
@@ -4267,6 +4686,122 @@
     }
   }
 
+  function getExternalBackupPlugin() {
+    return global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.ExternalBackup
+      ? global.Capacitor.Plugins.ExternalBackup
+      : null;
+  }
+
+  function hasMeaningfulBackupData() {
+    if (!state) return false;
+    if (state.history && state.history.length > 0) return true;
+    if (state.activeSession && (state.activeSession.startedAtMs > 0 || (state.activeSession.restTimer && state.activeSession.restTimer.active))) return true;
+    const drafts = state.drafts || {};
+    for (const rid of Object.keys(drafts)) {
+      const d = drafts[rid];
+      if (!d) continue;
+      if ((d.note || "").trim()) return true;
+      const exMap = d.exercises || {};
+      for (const eid of Object.keys(exMap)) {
+        if ((exMap[eid] || []).some(s => s && s.done)) return true;
+      }
+    }
+    if ((state.routines || []).length !== 3) return true;
+    return false;
+  }
+
+  function scheduleExternalAutoSync() {
+    if (!getExternalBackupPlugin() || !hasMeaningfulBackupData()) return;
+    if (extAutoSyncTimerId) clearTimeout(extAutoSyncTimerId);
+    extAutoSyncTimerId = setTimeout(() => {
+      extAutoSyncTimerId = null;
+      flushExternalAutoSync();
+    }, 3000);
+  }
+
+  async function flushExternalAutoSync(manualNotify) {
+    const ext = getExternalBackupPlugin();
+    if (!ext || typeof ext.syncToLinkedFolder !== "function") {
+      if (manualNotify) {
+        exportBackupFile();
+      }
+      return false;
+    }
+    if (!manualNotify && !hasMeaningfulBackupData()) return false;
+    if (extAutoSyncInFlight) return false;
+    extAutoSyncInFlight = true;
+    try {
+      const jsonStr = S.buildExportJsonString(state);
+      const res = await ext.syncToLinkedFolder({
+        filename: "gymtracker-autosave.json",
+        content: jsonStr,
+        fallbackDownloads: true
+      });
+      if (res && res.saved) {
+        if (manualNotify) {
+          markBackupDone();
+          renderExternalBackupStatus();
+          showToast(`Copia salvata in ${res.path || "memoria esterna"}!`, "success");
+        } else if (currentTab === "data") {
+          renderExternalBackupStatus();
+        }
+        return true;
+      }
+      if (manualNotify) {
+        showToast("Collega una cartella oppure usa Esporta Backup (.json)", "danger");
+      }
+    } catch (err) {
+      if (manualNotify) {
+        showToast("Salvataggio esterno non riuscito", "danger");
+      } else {
+        console.warn("Auto-sync esterno non riuscito:", err);
+      }
+    } finally {
+      extAutoSyncInFlight = false;
+    }
+    return false;
+  }
+
+  async function renderExternalBackupStatus() {
+    const lineEl = document.getElementById("extBackupStatusLine");
+    const linkBtn = document.getElementById("btnLinkExtFolder");
+    const unlinkBtn = document.getElementById("btnUnlinkExtFolder");
+    if (!lineEl) return;
+
+    const ext = getExternalBackupPlugin();
+    if (!ext || typeof ext.getBackupFolderInfo !== "function") {
+      lineEl.innerHTML = "Su browser Web/PWA usa <strong>Esporta Backup (.json)</strong> qui sotto per salvare una copia fuori dall'app.";
+      if (linkBtn) linkBtn.style.display = "none";
+      if (unlinkBtn) unlinkBtn.style.display = "none";
+      return;
+    }
+
+    try {
+      const info = await ext.getBackupFolderInfo();
+      const parts = [];
+      if (info && info.linked) {
+        parts.push(`✅ Cartella collegata: <strong>${esc(info.folderLabel || "Esterna")}</strong> (auto-sync attivo su <code>gymtracker-autosave.json</code>).`);
+        if (linkBtn) linkBtn.textContent = "📁 Cambia cartella auto-backup";
+        if (unlinkBtn) unlinkBtn.style.display = "block";
+      } else {
+        if (info && info.supportsDownloads) {
+          parts.push("📦 Auto-salvataggio attivo in <code>Download/GymTracker/gymtracker-autosave.json</code> (o collega una tua cartella).");
+        } else {
+          parts.push("⚠️ Collega una cartella esterna per salvare automaticamente anche fuori dall'APK.");
+        }
+        if (linkBtn) linkBtn.textContent = "📁 Collega cartella auto-backup esterna";
+        if (unlinkBtn) unlinkBtn.style.display = "none";
+      }
+      if (info && info.lastSavedMs > 0) {
+        const dt = new Date(info.lastSavedMs);
+        parts.push(`Ultimo salvataggio esterno: ${dt.toLocaleDateString("it-IT")} ${dt.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}.`);
+      }
+      lineEl.innerHTML = parts.map(p => `<div>${p}</div>`).join("");
+    } catch {
+      lineEl.textContent = "Stato backup esterno non disponibile.";
+    }
+  }
+
   function renderDataView() {
     const totalSets = state.history.reduce((acc, s) => acc + (s.totalSets || 0), 0);
     document.getElementById("dataStatsGrid").innerHTML = `
@@ -4302,10 +4837,11 @@
     const buildEl = document.getElementById("appBuildLabel");
     if (buildEl) buildEl.textContent = `Build ${APP_BUILD} · schema v${S.SCHEMA_VERSION}`;
     renderBackupStatus();
+    renderExternalBackupStatus();
     renderStorageHealth();
   }
 
-  function exportHistoryCsv() {
+  async function exportHistoryCsv() {
     if (!state.history.length) {
       showToast("Lo storico sedute è vuoto", "danger");
       return;
@@ -4338,12 +4874,25 @@
       });
     });
 
+    const filename = `gymtracker-abc-storico-${new Date().toISOString().slice(0, 10)}.csv`;
+    const csvContent = "\uFEFF" + rows.join("\r\n");
+    const ext = getExternalBackupPlugin();
+    if (ext && typeof ext.saveToDownloads === "function") {
+      try {
+        const res = await ext.saveToDownloads({ filename, content: csvContent, mimeType: "text/csv" });
+        if (res && res.saved) {
+          showToast(`CSV salvato in ${res.path}`, "success");
+          return;
+        }
+      } catch { /* fallback browser download */ }
+    }
+
     try {
-      const blob = new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `gymtracker-abc-storico-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -4355,14 +4904,28 @@
     }
   }
 
-  function exportBackupFile() {
+  async function exportBackupFile() {
+    const jsonStr = S.buildExportJsonString(state);
+    const filename = `gymtracker-abc-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const ext = getExternalBackupPlugin();
+    if (ext && typeof ext.saveToDownloads === "function") {
+      try {
+        const res = await ext.saveToDownloads({ filename, content: jsonStr, mimeType: "application/json" });
+        if (res && res.saved) {
+          markBackupDone();
+          renderExternalBackupStatus();
+          showToast(`Backup salvato in ${res.path}!`, "success");
+          return;
+        }
+      } catch { /* fallback browser download */ }
+    }
+
     try {
-      const jsonStr = S.buildExportJsonString(state);
       const blob = new Blob([jsonStr], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `gymtracker-abc-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -4406,9 +4969,48 @@
     }
   }
 
+  function summarizeImportedDraftSession(migrated) {
+    if (!migrated) return null;
+    const sess = migrated.activeSession || {};
+    const drafts = migrated.drafts || {};
+    let bestSets = 0;
+    let bestRoutine = null;
+    for (const r of migrated.routines || []) {
+      const d = drafts[r.id];
+      if (!d || !d.exercises) continue;
+      let count = 0;
+      for (const ex of r.exercises || []) {
+        count += (d.exercises[ex.id] || []).filter(s => s && s.done).length;
+      }
+      if (count > bestSets || (sess.routineId && sess.routineId === r.id && !bestRoutine)) {
+        if (count > 0 || (d.note || "").trim() || sess.startedAtMs > 0) {
+          bestSets = count;
+          bestRoutine = r;
+        }
+      }
+    }
+    const timerSec = sess.startedAtMs > 0
+      ? Math.floor(Math.max(0, (sess.isPaused ? (sess.pauseStartMs || Date.now()) : Date.now()) - sess.startedAtMs - (sess.pausedAccumMs || 0)) / 1000)
+      : 0;
+    if (!bestRoutine && timerSec <= 0) return null;
+    return {
+      routineName: bestRoutine ? bestRoutine.name : "Allenamento",
+      doneSets: bestSets,
+      timerSec
+    };
+  }
+
   function processImportedJsonText(rawText) {
     try {
       const migrated = S.parseAndMigrateBackup(rawText);
+      const activeSummary = summarizeImportedDraftSession(migrated);
+      const activeHtml = activeSummary ? `
+        <div class="pr-summary-box" style="margin-top:10px; background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.45); color:#bae6fd;">
+          ⏱️ <strong>Trovata sessione in corso</strong> (${esc(activeSummary.routineName)}):
+          ${activeSummary.doneSets} serie spuntate${activeSummary.timerSec > 0 ? " · timer " + formatDuration(activeSummary.timerSec) : ""}.
+          Ripartirai esattamente da quel punto!
+        </div>
+      ` : "";
       openModal({
         title: "Conferma Importazione",
         bodyHtml: `
@@ -4416,6 +5018,7 @@
             Trovate <strong>${migrated.routines.length} schede</strong>, <strong>${migrated.catalog.length} esercizi in catalogo</strong> e <strong>${migrated.history.length} sedute storiche</strong>.
             Confermando sostituirai i dati attualmente salvati su questo dispositivo.
           </p>
+          ${activeHtml}
         `,
         buttons: [
           { label: "Annulla", className: "btn-secondary" },
@@ -4425,12 +5028,17 @@
             onClick: () => {
               state = migrated;
               ensureValidRoutineIds();
-              persist();
+              recoveryBannerDismissed = false;
+              persist(true);
               document.getElementById("pasteJsonInput").value = "";
               renderRecoveryBanner();
-              renderCurrentTab();
+              if (activeSummary) {
+                switchTab("train");
+              } else {
+                renderCurrentTab();
+              }
               syncScreenWakeLock();
-              showToast("Backup importato con successo!", "success");
+              showToast(activeSummary ? "Backup e sessione in corso ripristinati!" : "Backup importato con successo!", "success");
             }
           }
         ]
@@ -4463,6 +5071,7 @@
 
   function renderCurrentTab() {
     if (currentTab === "train") renderTrainView();
+    else if (currentTab === "calendar") renderCalendarView();
     else if (currentTab === "manage") renderManageView();
     else if (currentTab === "progress") renderProgressView();
     else if (currentTab === "data") renderDataView();
@@ -4706,11 +5315,68 @@
     const persistBtn = document.getElementById("btnPersistStorage");
     if (persistBtn) persistBtn.addEventListener("click", requestPersistentStorage);
 
-    document.getElementById("btnImportJsonFile").addEventListener("click", () => {
+    const linkExtBtn = document.getElementById("btnLinkExtFolder");
+    if (linkExtBtn) {
+      linkExtBtn.addEventListener("click", async () => {
+        const ext = getExternalBackupPlugin();
+        if (!ext || typeof ext.pickBackupFolder !== "function") {
+          showToast("Disponibile nell'app Android installata", "danger");
+          return;
+        }
+        try {
+          const res = await ext.pickBackupFolder();
+          if (res && !res.cancelled && res.linked) {
+            renderExternalBackupStatus();
+            if (res.hasExistingBackup && res.existingContent) {
+              showToast(`Cartella collegata (${res.folderLabel}): trovato backup precedente!`, "success");
+              processImportedJsonText(res.existingContent);
+            } else {
+              await flushExternalAutoSync(true);
+            }
+          }
+        } catch {
+          showToast("Collegamento cartella non riuscito", "danger");
+        }
+      });
+    }
+
+    const saveExtNowBtn = document.getElementById("btnSaveExtNow");
+    if (saveExtNowBtn) {
+      saveExtNowBtn.addEventListener("click", () => flushExternalAutoSync(true));
+    }
+
+    const triggerPickFileImport = async () => {
+      const ext = getExternalBackupPlugin();
+      if (ext && typeof ext.pickBackupFile === "function") {
+        try {
+          const res = await ext.pickBackupFile();
+          if (res && !res.cancelled && res.content) {
+            processImportedJsonText(res.content);
+          }
+          return;
+        } catch { /* fallback input file */ }
+      }
       const inp = document.getElementById("importFileInput");
       inp.value = "";
       inp.click();
-    });
+    };
+
+    const restoreExtBtn = document.getElementById("btnRestoreExtFile");
+    if (restoreExtBtn) restoreExtBtn.addEventListener("click", triggerPickFileImport);
+
+    const unlinkExtBtn = document.getElementById("btnUnlinkExtFolder");
+    if (unlinkExtBtn) {
+      unlinkExtBtn.addEventListener("click", async () => {
+        const ext = getExternalBackupPlugin();
+        if (ext && typeof ext.unlinkBackupFolder === "function") {
+          try { await ext.unlinkBackupFolder(); } catch { /* ignorato */ }
+        }
+        renderExternalBackupStatus();
+        showToast("Cartella esterna scollegata");
+      });
+    }
+
+    document.getElementById("btnImportJsonFile").addEventListener("click", triggerPickFileImport);
 
     document.getElementById("importFileInput").addEventListener("change", e => {
       const file = e.target.files && e.target.files[0];
@@ -4769,6 +5435,8 @@
         if (T.syncFromNativePendingState) T.syncFromNativePendingState();
         T.tick();
         syncScreenWakeLock();
+      } else {
+        flushExternalAutoSync(false);
       }
     });
   }

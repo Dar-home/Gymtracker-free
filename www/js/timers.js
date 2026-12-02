@@ -12,6 +12,7 @@
   let audioCtx = null;
   let wakeLockSentinel = null;
   let nativeChannelReady = false;
+  let nativePermRequestedOnce = false;
   let nativeActionListenerBound = false;
   let lastNativeActionAtMs = 0;
   let tickerId = null;
@@ -251,13 +252,18 @@
 
   async function syncNativeCountdownStart(endTimeMs, exerciseName) {
     const prefs = getPrefs();
-    if (!prefs.notifications) return false;
+    if (!prefs.notifications && !prefs.sound) return false;
     const nativePlugin = getNativeRestTimerPlugin();
     if (!nativePlugin || typeof nativePlugin.startCountdown !== "function") return false;
     try {
+      if (!nativePermRequestedOnce) {
+        nativePermRequestedOnce = true;
+        await ensureNativeNotificationReady();
+      }
       await nativePlugin.startCountdown({
         endTimeMs: Number(endTimeMs) || 0,
-        exerciseName: String(exerciseName || "")
+        exerciseName: String(exerciseName || ""),
+        soundEnabled: Boolean(prefs.sound)
       });
       return true;
     } catch {
@@ -273,6 +279,14 @@
     } catch { /* ignorato */ }
   }
 
+  async function syncNativeStopAlarm() {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (!nativePlugin || typeof nativePlugin.stopAlarm !== "function") return;
+    try {
+      await nativePlugin.stopAlarm();
+    } catch { /* ignorato */ }
+  }
+
   function handleNativeRestAction(data) {
     if (!data || !data.action) return;
     const updatedAt = Number(data.updatedAtMs) || Date.now();
@@ -283,8 +297,23 @@
     if (!session || !session.restTimer) return;
     const rt = session.restTimer;
 
-    if (data.action === "stop" || data.action === "expired") {
+    if (data.action === "stop" || data.action === "alarm_ended") {
       finishRestManually(true);
+      return;
+    }
+
+    if (data.action === "expired") {
+      if (data.alarmActive === true) {
+        stopAlarmLoop();
+        rt.active = true;
+        rt.endTimeMs = 0;
+        rt.isAlarming = true;
+        rt.alarmStartedAtMs = updatedAt;
+        persist();
+        if (ctx.onTick) ctx.onTick();
+      } else {
+        finishRestManually(true);
+      }
       return;
     }
 
@@ -345,10 +374,11 @@
 
   async function scheduleRestNotification(endTimeMs, exerciseName) {
     const prefs = getPrefs();
-    if (!prefs.notifications) return;
+    if (!prefs.notifications && !prefs.sound) return;
 
     const usedNativeCountdown = await syncNativeCountdownStart(endTimeMs, exerciseName);
     if (usedNativeCountdown) return;
+    if (!prefs.notifications) return;
 
     const ln = await ensureNativeNotificationReady();
     if (ln) {
@@ -450,6 +480,28 @@
     if (ctx.onTick) ctx.onTick();
   }
 
+  function setSessionElapsedSec(seconds, routineId) {
+    const session = getActiveSession();
+    if (!session) return;
+    const sec = Math.max(0, Math.round(Number(seconds) || 0));
+    if (routineId && !session.routineId) {
+      session.routineId = routineId;
+    }
+    if (sec <= 0) {
+      session.startedAtMs = 0;
+      session.pausedAccumMs = 0;
+      session.pauseStartMs = 0;
+      session.isPaused = false;
+    } else {
+      const now = Date.now();
+      session.startedAtMs = now - sec * 1000;
+      session.pausedAccumMs = 0;
+      session.pauseStartMs = session.isPaused ? now : 0;
+    }
+    persist();
+    if (ctx.onTick) ctx.onTick();
+  }
+
   function getSessionElapsedSec() {
     const session = getActiveSession();
     if (!session || !session.startedAtMs) return 0;
@@ -508,6 +560,7 @@
 
   function stopAlarm() {
     stopAlarmLoop();
+    syncNativeStopAlarm();
     const session = getActiveSession();
     if (session && session.restTimer) {
       session.restTimer.isAlarming = false;
@@ -571,6 +624,7 @@
     if (rt && rt.active) {
       const remMs = Math.max(0, rt.endTimeMs - Date.now());
       const remSec = Math.ceil(remMs / 1000);
+      const hasNative = Boolean(getNativeRestTimerPlugin());
       if (remMs > 0 && !rt.isAlarming && remSec <= 3 && remSec >= 1 && remSec !== lastCountdownBeepSec) {
         lastCountdownBeepSec = remSec;
         playCountdownTick();
@@ -578,11 +632,19 @@
       if (remMs <= 0 && !rt.isAlarming && !rt.alarmStartedAtMs) {
         lastCountdownBeepSec = 0;
         rt.alarmStartedAtMs = Date.now();
-        rt.isAlarming = true;
+        if (hasNative) {
+          // Su APK nativo l'allarme è gestito dal ForegroundService + RestAlarmPlayer
+          rt.isAlarming = Boolean(getPrefs().sound);
+          persist();
+        } else {
+          rt.isAlarming = true;
+          persist();
+          startAlarmLoop();
+          showBrowserEndNotification(rt.exerciseName);
+        }
+      } else if (hasNative && rt.isAlarming && rt.alarmStartedAtMs > 0 && Date.now() - rt.alarmStartedAtMs >= 32000) {
+        rt.isAlarming = false;
         persist();
-        syncNativeCountdownCancel();
-        startAlarmLoop();
-        showBrowserEndNotification(rt.exerciseName);
       }
     }
     if (ctx.onTick) ctx.onTick();
@@ -601,6 +663,7 @@
     setActiveRoutineContext,
     toggleSessionPause,
     resetSessionTimer,
+    setSessionElapsedSec,
     getSessionElapsedSec,
     startRestTimer,
     adjustRestTimer,

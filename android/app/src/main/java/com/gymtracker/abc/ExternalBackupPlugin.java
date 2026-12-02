@@ -1,0 +1,399 @@
+package com.gymtracker.abc;
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+@CapacitorPlugin(name = "ExternalBackup")
+public class ExternalBackupPlugin extends Plugin {
+
+    private static final String PREFS_NAME = "gymtracker_ext_backup";
+    private static final String KEY_TREE_URI = "treeUri";
+    private static final String KEY_FOLDER_LABEL = "folderLabel";
+    private static final String KEY_LAST_SAVED_MS = "lastSavedMs";
+    private static final String DEFAULT_AUTOSAVE_NAME = "gymtracker-autosave.json";
+
+    @PluginMethod
+    public void getBackupFolderInfo(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String treeUriStr = prefs.getString(KEY_TREE_URI, "");
+        String label = prefs.getString(KEY_FOLDER_LABEL, "");
+        long lastSavedMs = prefs.getLong(KEY_LAST_SAVED_MS, 0L);
+
+        boolean linked = false;
+        if (treeUriStr != null && !treeUriStr.isEmpty()) {
+            linked = hasTreePermission(Uri.parse(treeUriStr));
+            if (!linked) {
+                prefs.edit().remove(KEY_TREE_URI).remove(KEY_FOLDER_LABEL).apply();
+                label = "";
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("linked", linked);
+        ret.put("folderLabel", label);
+        ret.put("lastSavedMs", lastSavedMs);
+        ret.put("supportsDownloads", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void unlinkBackupFolder(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String treeUriStr = prefs.getString(KEY_TREE_URI, "");
+        if (treeUriStr != null && !treeUriStr.isEmpty()) {
+            try {
+                getContext().getContentResolver().releasePersistableUriPermission(
+                    Uri.parse(treeUriStr),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+            } catch (Throwable ignored) {}
+        }
+        prefs.edit().remove(KEY_TREE_URI).remove(KEY_FOLDER_LABEL).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void pickBackupFolder(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        startActivityForResult(call, intent, "onPickFolderResult");
+    }
+
+    @ActivityCallback
+    private void onPickFolderResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            ret.put("linked", false);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri treeUri = result.getData().getData();
+        int takeFlags = result.getData().getFlags()
+            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if (takeFlags == 0) {
+            takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        }
+
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+        } catch (SecurityException e) {
+            call.reject("Permesso persistente sulla cartella negato", e);
+            return;
+        }
+
+        String label = extractTreeLabel(treeUri);
+        getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_TREE_URI, treeUri.toString())
+            .putString(KEY_FOLDER_LABEL, label)
+            .apply();
+
+        String existingContent = null;
+        try {
+            Uri existingDoc = findChildDocument(treeUri, DEFAULT_AUTOSAVE_NAME);
+            if (existingDoc != null) {
+                existingContent = readTextFromUri(existingDoc);
+            }
+        } catch (Throwable ignored) {}
+
+        JSObject ret = new JSObject();
+        ret.put("cancelled", false);
+        ret.put("linked", true);
+        ret.put("folderLabel", label);
+        ret.put("hasExistingBackup", existingContent != null && !existingContent.trim().isEmpty());
+        if (existingContent != null) {
+            ret.put("existingContent", existingContent);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickBackupFile(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/json", "text/plain", "*/*" });
+        startActivityForResult(call, intent, "onPickFileResult");
+    }
+
+    @ActivityCallback
+    private void onPickFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri docUri = result.getData().getData();
+        try {
+            String content = readTextFromUri(docUri);
+            String fileName = queryDisplayName(docUri);
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("fileName", fileName);
+            ret.put("content", content);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Impossibile leggere il file selezionato", e);
+        }
+    }
+
+    @PluginMethod
+    public void saveToDownloads(PluginCall call) {
+        String filename = sanitizeFilename(call.getString("filename", "gymtracker-backup.json"));
+        String content = call.getString("content", "");
+        String mimeType = call.getString("mimeType", "application/json");
+        try {
+            String savedPath = writeToDownloads(filename, content, mimeType);
+            long now = System.currentTimeMillis();
+            getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putLong(KEY_LAST_SAVED_MS, now)
+                .apply();
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            ret.put("path", savedPath);
+            ret.put("savedAtMs", now);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Salvataggio in Download/GymTracker non riuscito", e);
+        }
+    }
+
+    @PluginMethod
+    public void syncToLinkedFolder(PluginCall call) {
+        String filename = sanitizeFilename(call.getString("filename", DEFAULT_AUTOSAVE_NAME));
+        String content = call.getString("content", "");
+        Boolean fallbackOpt = call.getBoolean("fallbackDownloads", true);
+        boolean fallbackDownloads = fallbackOpt == null || fallbackOpt;
+
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String treeUriStr = prefs.getString(KEY_TREE_URI, "");
+
+        if (treeUriStr != null && !treeUriStr.isEmpty()) {
+            Uri treeUri = Uri.parse(treeUriStr);
+            if (hasTreePermission(treeUri)) {
+                try {
+                    writeToSafFolder(treeUri, filename, "application/json", content);
+                    long now = System.currentTimeMillis();
+                    prefs.edit().putLong(KEY_LAST_SAVED_MS, now).apply();
+                    JSObject ret = new JSObject();
+                    ret.put("saved", true);
+                    ret.put("mode", "folder");
+                    ret.put("path", prefs.getString(KEY_FOLDER_LABEL, "Cartella collegata") + "/" + filename);
+                    ret.put("savedAtMs", now);
+                    call.resolve(ret);
+                    return;
+                } catch (Exception ignored) {
+                    // Prova fallback in Downloads
+                }
+            }
+        }
+
+        if (fallbackDownloads && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                String path = writeToDownloads(filename, content, "application/json");
+                long now = System.currentTimeMillis();
+                prefs.edit().putLong(KEY_LAST_SAVED_MS, now).apply();
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("mode", "downloads");
+                ret.put("path", path);
+                ret.put("savedAtMs", now);
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {}
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("saved", false);
+        ret.put("mode", "none");
+        call.resolve(ret);
+    }
+
+    private boolean hasTreePermission(Uri treeUri) {
+        try {
+            for (android.content.UriPermission p : getContext().getContentResolver().getPersistedUriPermissions()) {
+                if (p.getUri().equals(treeUri) && p.isWritePermission() && p.isReadPermission()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private String extractTreeLabel(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId != null) {
+                int colon = docId.indexOf(':');
+                String sub = colon >= 0 ? docId.substring(colon + 1) : docId;
+                if (!sub.isEmpty()) return sub;
+                return "Memoria dispositivo";
+            }
+        } catch (Throwable ignored) {}
+        return "Cartella esterna";
+    }
+
+    private Uri findChildDocument(Uri treeUri, String displayName) {
+        ContentResolver cr = getContext().getContentResolver();
+        String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId);
+        String[] proj = {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        };
+        try (Cursor c = cr.query(childrenUri, proj, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String name = c.getString(1);
+                    if (displayName.equalsIgnoreCase(name)) {
+                        String docId = c.getString(0);
+                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void writeToSafFolder(Uri treeUri, String filename, String mimeType, String content) throws Exception {
+        ContentResolver cr = getContext().getContentResolver();
+        Uri docUri = findChildDocument(treeUri, filename);
+        if (docUri == null) {
+            String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+            docUri = DocumentsContract.createDocument(cr, parentUri, mimeType, filename);
+        }
+        if (docUri == null) {
+            throw new IllegalStateException("Impossibile creare file nella cartella SAF");
+        }
+        try (OutputStream os = cr.openOutputStream(docUri, "wt")) {
+            if (os == null) throw new IllegalStateException("OutputStream nullo");
+            os.write(content.getBytes(StandardCharsets.UTF_8));
+            os.flush();
+        }
+    }
+
+    private String writeToDownloads(String filename, String content, String mimeType) throws Exception {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            String relPath = Environment.DIRECTORY_DOWNLOADS + "/GymTracker/";
+
+            Uri existingUri = null;
+            String[] proj = { MediaStore.Downloads._ID };
+            String sel = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?";
+            try (Cursor c = cr.query(collection, proj, sel, new String[] { filename, relPath }, null)) {
+                if (c != null && c.moveToFirst()) {
+                    long id = c.getLong(0);
+                    existingUri = ContentUris.withAppendedId(collection, id);
+                }
+            } catch (Throwable ignored) {}
+
+            if (existingUri != null) {
+                try (OutputStream os = cr.openOutputStream(existingUri, "wt")) {
+                    if (os != null) {
+                        os.write(bytes);
+                        os.flush();
+                        return "Download/GymTracker/" + filename;
+                    }
+                } catch (Throwable ignored) {
+                    // Se un vecchio file orfano apparteneva a un'installazione precedente (uninstall/reinstall), creiamo nuovo record
+                }
+            }
+
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+            values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GymTracker");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            Uri itemUri = cr.insert(collection, values);
+            if (itemUri == null) {
+                throw new IllegalStateException("MediaStore insert ha restituito null");
+            }
+            try (OutputStream os = cr.openOutputStream(itemUri, "wt")) {
+                if (os == null) throw new IllegalStateException("OutputStream nullo");
+                os.write(bytes);
+                os.flush();
+            }
+            ContentValues doneValues = new ContentValues();
+            doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+            cr.update(itemUri, doneValues, null, null);
+            return "Download/GymTracker/" + filename;
+        } else {
+            File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            File dir = new File(downloads, "GymTracker");
+            if (!dir.exists() && !dir.mkdirs()) {
+                dir = getContext().getExternalFilesDir(null);
+            }
+            File target = new File(dir, filename);
+            try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            return target.getAbsolutePath();
+        }
+    }
+
+    private String readTextFromUri(Uri uri) throws Exception {
+        try (InputStream is = getContext().getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new IllegalStateException("InputStream nullo");
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = is.read(buf)) != -1) {
+                baos.write(buf, 0, len);
+            }
+            return baos.toString("UTF-8");
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor c = getContext().getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n;
+            }
+        } catch (Throwable ignored) {}
+        return "backup.json";
+    }
+
+    private static String sanitizeFilename(String name) {
+        if (name == null || name.trim().isEmpty()) return DEFAULT_AUTOSAVE_NAME;
+        return name.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+}
