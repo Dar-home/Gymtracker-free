@@ -12,6 +12,7 @@
   const SCHEMA_VERSION = 3;
   let lastLoadError = null;
   const RIR_OPTIONS = ["-", "0", "1", "2", "3+"];
+  const WEIGHT_STEP_PRESETS = [0.5, 1, 2, 2.5, 5, 10];
   const MUSCLE_GROUPS = [
     "Quadricipiti",
     "Femorali/Glutei",
@@ -24,6 +25,90 @@
     "Core",
     "Altro"
   ];
+
+  const TRAINING_METHODS = {
+    auto: {
+      id: "auto",
+      label: "Auto (Consigliato)",
+      shortLabel: "Auto",
+      bestFor: "Tutti gli obiettivi",
+      summary: "Seleziona automaticamente il metodo ottimale in base allo scopo, al tipo di esercizio e allo schema di pesi che stai usando."
+    },
+    double: {
+      id: "double",
+      label: "Doppia Progressione (DP)",
+      shortLabel: "Doppia Progr.",
+      bestFor: "Forza e compound classici",
+      summary: "Stesso carico su tutte le serie nel range target. Aumenti le ripetizioni fino a chiudere il tetto su tutte le serie, poi sali di peso e riparti dal minimo."
+    },
+    dynamic_double: {
+      id: "dynamic_double",
+      label: "Doppia Progressione Dinamica (DDP)",
+      shortLabel: "DDP (per serie)",
+      bestFor: "Ipertrofia su macchine e compound",
+      summary: "Valuta ogni singola serie indipendentemente: appena una serie chiude il tetto del range sale di carico, mentre le altre restano al vecchio peso fino al target."
+    },
+    top_backoff: {
+      id: "top_backoff",
+      label: "Top-Set + Back-Off (RPT)",
+      shortLabel: "Top + Back-Off",
+      bestFor: "Forza, Powerbuilding e Misto",
+      summary: "Serie 1 pesante a basse rip. quando sei fresco per massima tensione neurale; Serie 2–N scalate del ~10% per accumulare volume pulito senza friggere il SNC."
+    },
+    rep_goal: {
+      id: "rep_goal",
+      label: "Rep-Goal (Ripetizioni Totali)",
+      shortLabel: "Rep-Goal",
+      bestFor: "Isolamenti, cavi e Core",
+      summary: "Fissa un totale di ripetizioni su tutte le serie (es. 3×12 = 36 rip.). Assorbe il calo fisiologico tra serie: se raggiungi il totale complessivo, sali di carico."
+    },
+    wave: {
+      id: "wave",
+      label: "Wave Loading (3 Onde)",
+      shortLabel: "Wave 3 Onde",
+      bestFor: "Forza avanzata / uscita da stallo",
+      summary: "Cicla 3 sedute: Onda 1 Accumulo (base × max rip.) → Onda 2 Intensificazione (+step × mid) → Onda 3 Picco (+2×step × min), poi riparte con base alzata."
+    },
+    myo_reps: {
+      id: "myo_reps",
+      label: "Myo-Reps / Rest-Pause",
+      shortLabel: "Myo-Reps",
+      bestFor: "Isolamenti ad alta densità (poco tempo)",
+      summary: "1 serie di attivazione ad alte rip. (12–20) vicino al cedimento seguita da 3–5 mini-serie da 3–5 rip. con pause brevi da 15–20 secondi."
+    }
+  };
+
+  const CONSOLIDATION_MODES = {
+    balanced: {
+      id: "balanced",
+      label: "Bilanciato (Consigliato)",
+      summary: "Consolida 1 seduta se chiudi al limite o prima di un salto >10% (con opzione 1-click su Serie 1); sale subito se hai margine o alla 2ª conferma (2-for-2)."
+    },
+    conservative: {
+      id: "conservative",
+      label: "Conservativo (2 sedute di conferma)",
+      summary: "Protezione tendinea massima: richiede 2 sedute consecutive al tetto del range prima di aumentare il carico su tutte le serie."
+    },
+    direct: {
+      id: "direct",
+      label: "Diretto (Salita rapida)",
+      summary: "Propone subito l'aumento di carico appena chiudi il tetto del range su tutte le serie pianificate."
+    }
+  };
+
+  // Landmarks settimanali orientativi (serie dirette + 0.5 indirette — Israetel/RP & Pelland 2025/2026)
+  const WEEKLY_VOLUME_LANDMARKS = {
+    Quadricipiti: { mev: 6, mavLow: 10, mavHigh: 18, mrv: 20 },
+    "Femorali/Glutei": { mev: 6, mavLow: 8, mavHigh: 16, mrv: 18 },
+    Petto: { mev: 6, mavLow: 10, mavHigh: 18, mrv: 20 },
+    Schiena: { mev: 8, mavLow: 12, mavHigh: 20, mrv: 22 },
+    Spalle: { mev: 6, mavLow: 10, mavHigh: 18, mrv: 22 },
+    Bicipiti: { mev: 5, mavLow: 8, mavHigh: 16, mrv: 20 },
+    Tricipiti: { mev: 5, mavLow: 8, mavHigh: 14, mrv: 18 },
+    Polpacci: { mev: 6, mavLow: 8, mavHigh: 16, mrv: 20 },
+    Core: { mev: 4, mavLow: 6, mavHigh: 14, mrv: 18 },
+    Altro: { mev: 4, mavLow: 8, mavHigh: 14, mrv: 18 }
+  };
 
   function uid(prefix) {
     const p = prefix || "id";
@@ -114,43 +199,102 @@
       n.includes("affond");
   }
 
+  function classifyExerciseType(muscleGroup, name, focus) {
+    const mg = muscleGroup || inferMuscleGroup(name, focus);
+    const n = normalizeName(name);
+    if (focus === "Core" || mg === "Core" || n.includes("crunch") || n.includes("plank") || n.includes("abdom")) {
+      return "core";
+    }
+    if (isHeavyLegExercise(mg, name)) {
+      return "heavy_lower";
+    }
+    if (
+      mg === "Bicipiti" || mg === "Tricipiti" || mg === "Polpacci" ||
+      n.includes("leg curl") || n.includes("leg ext") ||
+      n.includes("alzate") || n.includes("butterfly") || n.includes("pec deck") ||
+      n.includes("croci") || n.includes("calf") || n.includes("polpacc") ||
+      n.includes("curl") || n.includes("pushdown") || n.includes("french") ||
+      n.includes("estension") || n.includes("aperture")
+    ) {
+      return "isolation";
+    }
+    if (mg === "Petto" || mg === "Schiena" || mg === "Spalle" || mg === "Quadricipiti" || mg === "Femorali/Glutei") {
+      return "compound_upper";
+    }
+    return "isolation";
+  }
+
+  function getRecommendedMethodForExercise(ex, trainingGoal) {
+    if (!ex) return "double";
+    const stim = ex.focus === "Forza" || ex.stimulus === "Forza" ? "Forza" : (ex.focus === "Core" ? "Core" : "Ipertrofia");
+    const exType = classifyExerciseType(ex.muscleGroup, ex.name, ex.focus);
+    if (exType === "core" || stim === "Core") return "rep_goal";
+    if (stim === "Forza") {
+      if (trainingGoal === "Powerbuilding" && (exType === "heavy_lower" || exType === "compound_upper")) {
+        return "top_backoff";
+      }
+      return "double";
+    }
+    if (exType === "isolation") return "rep_goal";
+    return "dynamic_double";
+  }
+
+  function getSecondaryMuscleGroups(muscleGroup, name) {
+    const mg = muscleGroup || inferMuscleGroup(name, "");
+    const exType = classifyExerciseType(mg, name, "");
+    const n = normalizeName(name);
+    if (exType === "isolation" || exType === "core") return [];
+    if (mg === "Petto") return ["Tricipiti", "Spalle"];
+    if (mg === "Schiena") return ["Bicipiti"];
+    if (mg === "Spalle") return ["Tricipiti"];
+    if (mg === "Quadricipiti") return ["Femorali/Glutei"];
+    if (mg === "Femorali/Glutei") {
+      return (n.includes("stacco") || n.includes("rdl")) ? ["Schiena"] : ["Quadricipiti"];
+    }
+    return [];
+  }
+
   function getExerciseWeightStep(exOrMuscle, name) {
     if (exOrMuscle && typeof exOrMuscle === "object") {
+      const custom = parseNum(exOrMuscle.weightStep);
+      if (custom > 0) return Math.round(custom * 100) / 100;
       return isHeavyLegExercise(exOrMuscle.muscleGroup, exOrMuscle.name) ? 10 : 5;
     }
     return isHeavyLegExercise(exOrMuscle, name) ? 10 : 5;
   }
 
-  function estimateRecommendedRestSec(ex, stimulus, isSuperset) {
+  function estimateRecommendedRestSec(ex, stimulus, isSuperset, methodId) {
     const mg = ex && ex.muscleGroup ? ex.muscleGroup : "";
     const name = ex && ex.name ? ex.name : "";
     const stim = stimulus || (ex && (ex.focus || ex.stimulus)) || "Ipertrofia";
     const isForza = stim === "Forza";
-    const isCore = stim === "Core" || mg === "Core" || (ex && ex.focus === "Core");
+    const exType = classifyExerciseType(mg, name, stim);
     const n = normalizeName(name);
 
+    if (methodId === "myo_reps") {
+      return 20;
+    }
+
     let sec = 90;
-    if (isCore || n.includes("crunch") || n.includes("plank") || n.includes("abdom")) {
+    if (exType === "core") {
       sec = 60;
-    } else if (isHeavyLegExercise(mg, name)) {
-      sec = isForza ? 180 : 135;
+    } else if (exType === "heavy_lower") {
+      // Grgic & Schoenfeld (2018): Forza >= 180s; Ipertrofia compound gambe 150s
+      sec = isForza ? 180 : 150;
     } else if (mg === "Polpacci" || n.includes("calf") || n.includes("polpacc")) {
       sec = isForza ? 75 : 60;
-    } else if (n.includes("leg curl") || n.includes("leg ext") || mg === "Quadricipiti" || mg === "Femorali/Glutei") {
+    } else if (n.includes("leg curl") || n.includes("leg ext")) {
       sec = isForza ? 120 : 90;
-    } else if (
-      mg === "Bicipiti" || mg === "Tricipiti" ||
-      n.includes("alzate") || n.includes("butterfly") || n.includes("pec deck") || n.includes("croci") ||
-      mg === "Altro"
-    ) {
-      sec = isForza ? 90 : 75;
+    } else if (exType === "isolation") {
+      // Singer et al. (2024): 60-90s ottimale per isolamenti
+      sec = isForza ? 105 : 75;
     } else {
-      // Multiarticolari parte alta (Petto, Schiena, Spalle compatte)
-      sec = isForza ? 150 : 105;
+      // Multiarticolari upper (Petto, Schiena, Spalle): 150-180s Forza, 120s Ipertrofia
+      sec = isForza ? 150 : 120;
     }
 
     if (isSuperset) {
-      sec = Math.max(90, Math.min(180, sec + 15));
+      sec = exType === "isolation" ? 90 : Math.max(105, Math.min(180, sec + 15));
     }
     return sec;
   }
@@ -578,6 +722,62 @@
       ];
     }
 
+    if (goal === "Powerbuilding") {
+      const ssA = uid("ss");
+      const ssB = uid("ss");
+      const ssC = uid("ss");
+      return [
+        {
+          id: uid("routine"),
+          name: "Lunedì — Giorno A (Powerbuilding)",
+          subtitle: "Top-Set Forza + Back-Off su Gambe & Tirata · DDP/Myo su complementari",
+          stimulus: "Misto",
+          exercises: [
+            { id: uid("ex"), catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "4–6", defaultWeight: 180, restSec: 180, supersetGroupId: null, note: "Serie 1 Top-Set pesante, Serie 2–4 Back-Off −10% × 8 rip." },
+            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 90, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
+            { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12", defaultWeight: 65, restSec: 120, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "10–12", defaultWeight: 62.5, restSec: 105, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 60, supersetGroupId: null, note: "Attivazione + mini-serie brevi" },
+            { id: uid("ex"), catalogId: "cat_curl_macc", name: "Curl bicipiti (macchina o cavo)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 30, restSec: 90, supersetGroupId: ssA, note: "" },
+            { id: uid("ex"), catalogId: "cat_pushdown_barra", name: "Pushdown tricipiti al cavo (barra)", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssA, note: "" }
+          ]
+        },
+        {
+          id: uid("routine"),
+          name: "Mercoledì — Giorno B (Powerbuilding)",
+          subtitle: "Top-Set Forza su Petto & Row · DDP su Spalle e Gambe",
+          stimulus: "Misto",
+          exercises: [
+            { id: uid("ex"), catalogId: "cat_chest_orizz", name: "Chest Press Orizzontale", muscleGroup: "Petto", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "4–6", defaultWeight: 90, restSec: 180, supersetGroupId: null, note: "Top-Set 4–6 + Back-Off −10% × 8" },
+            { id: uid("ex"), catalogId: "cat_low_row", name: "Low Row (gomiti vicini al busto)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–7", defaultWeight: 75, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
+            { id: uid("ex"), catalogId: "cat_shoulder_press", name: "Shoulder Press (macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12", defaultWeight: 40, restSec: 120, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_affondi", name: "Affondi sul posto al Multipower (o manubri)", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12/gamba", defaultWeight: 0, restSec: 120, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_leg_ext", name: "Leg Extension", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "12–15", defaultWeight: 60, restSec: 75, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_curl_manubri", name: "Curl manubri (o cavo basso)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 14, restSec: 90, supersetGroupId: ssB, note: "" },
+            { id: uid("ex"), catalogId: "cat_french_press", name: "French Press / Estensioni sopra testa al cavo", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssB, note: "" },
+            { id: uid("ex"), catalogId: "cat_calf", name: "Calf alla Leg Press (polpacci)", muscleGroup: "Polpacci", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 60, supersetGroupId: null, note: "" }
+          ]
+        },
+        {
+          id: uid("routine"),
+          name: "Venerdì — Giorno C (Powerbuilding)",
+          subtitle: "Top-Set Forza su Pulley & Petto · Volume Ipertrofico completo",
+          stimulus: "Misto",
+          exercises: [
+            { id: uid("ex"), catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12", defaultWeight: 155, restSec: 150, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_pulley", name: "Pulley Basso", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 65, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
+            { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 72.5, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
+            { id: uid("ex"), catalogId: "cat_butterfly", name: "Butterfly / Pec Deck", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 75, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 60, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_curl_martello", name: "Curl a martello al cavo (corda)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssC, note: "" },
+            { id: uid("ex"), catalogId: "cat_pushdown_corda", name: "Pushdown tricipiti con corda", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssC, note: "" }
+          ]
+        }
+      ];
+    }
+
     // "Misto" (50% Forza / 50% Ipertrofia): restituisce una copia fresca delle schede A-B-C bilanciate
     const base = getDefaultRoutines();
     base.forEach(r => {
@@ -625,6 +825,9 @@
       autoApplyAdvice: false,
       autoLockCompleted: false,
       trainingGoal: "Misto",
+      defaultProgressionMethod: "auto",
+      consolidationMode: "balanced",
+      includeIndirectVolume: true,
       weightStep: 2.5,
       lastBackupAt: 0,
       lastBackupReminderAt: 0
@@ -724,14 +927,18 @@
     }
 
     const catalog = Array.isArray(raw.catalog) && raw.catalog.length > 0
-      ? raw.catalog.map(c => ({
-          id: c.id || uid("cat"),
-          name: String(c.name || "Esercizio").trim(),
-          muscleGroup: MUSCLE_GROUPS.includes(c.muscleGroup) ? c.muscleGroup : inferMuscleGroup(c.name, ""),
-          defaultRestSec: Math.max(10, parseInt(c.defaultRestSec, 10) || 90),
-          defaultStimulus: c.defaultStimulus === "Forza" ? "Forza" : "Ipertrofia",
-          note: String(c.note || "")
-        }))
+      ? raw.catalog.map(c => {
+          const customStep = parseNum(c.weightStep);
+          return {
+            id: c.id || uid("cat"),
+            name: String(c.name || "Esercizio").trim(),
+            muscleGroup: MUSCLE_GROUPS.includes(c.muscleGroup) ? c.muscleGroup : inferMuscleGroup(c.name, ""),
+            defaultRestSec: Math.max(10, parseInt(c.defaultRestSec, 10) || 90),
+            defaultStimulus: c.defaultStimulus === "Forza" ? "Forza" : "Ipertrofia",
+            weightStep: customStep > 0 ? Math.round(customStep * 100) / 100 : null,
+            note: String(c.note || "")
+          };
+        })
       : baseCatalog.map(c => Object.assign({}, c));
 
     const byId = new Map();
@@ -753,6 +960,8 @@
           restSec: ex.restSec,
           note: ex.note
         });
+        const customStep = parseNum(ex.weightStep != null ? ex.weightStep : cat.weightStep);
+        const methodKey = (ex.progressionMethod && TRAINING_METHODS[ex.progressionMethod]) ? ex.progressionMethod : "auto";
         return {
           id: ex.id || uid("ex"),
           catalogId: cat.id,
@@ -760,6 +969,8 @@
           muscleGroup: cat.muscleGroup,
           focus: ex.focus || cat.defaultStimulus || "Ipertrofia",
           stimulus: ex.stimulus || inferStimulus(ex.focus || cat.defaultStimulus),
+          progressionMethod: methodKey,
+          weightStep: customStep > 0 ? Math.round(customStep * 100) / 100 : null,
           sets: Math.max(1, parseInt(ex.sets, 10) || 3),
           repsTarget: String(ex.repsTarget || "8–10"),
           defaultWeight: parseNum(ex.defaultWeight),
@@ -840,6 +1051,9 @@
 
     const prefs = Object.assign(getDefaultPrefs(), raw.prefs || {});
     prefs.weightStep = normalizeWeightStep(prefs.weightStep);
+    prefs.defaultProgressionMethod = TRAINING_METHODS[prefs.defaultProgressionMethod] ? prefs.defaultProgressionMethod : "auto";
+    prefs.consolidationMode = CONSOLIDATION_MODES[prefs.consolidationMode] ? prefs.consolidationMode : "balanced";
+    prefs.includeIndirectVolume = prefs.includeIndirectVolume !== false;
     prefs.lastBackupAt = Math.max(0, Number(prefs.lastBackupAt) || 0);
     prefs.lastBackupReminderAt = Math.max(0, Number(prefs.lastBackupReminderAt) || 0);
 
@@ -1002,6 +1216,29 @@
     });
   }
 
+  function syncExerciseWeightStep(state, targetEx, nextStep) {
+    if (!state || !targetEx) return 0;
+    const cleanStep = parseNum(nextStep);
+    const val = cleanStep > 0 ? Math.round(cleanStep * 100) / 100 : null;
+    const normTarget = normalizeName(targetEx.name);
+    let updated = 0;
+
+    (state.catalog || []).forEach(c => {
+      if ((targetEx.catalogId && c.id === targetEx.catalogId) || (normTarget && normalizeName(c.name) === normTarget)) {
+        c.weightStep = val;
+      }
+    });
+    (state.routines || []).forEach(r => {
+      (r.exercises || []).forEach(ex => {
+        if ((targetEx.catalogId && ex.catalogId === targetEx.catalogId) || (normTarget && normalizeName(ex.name) === normTarget)) {
+          ex.weightStep = val;
+          updated++;
+        }
+      });
+    });
+    return updated;
+  }
+
   function buildExportJsonString(state) {
     return JSON.stringify({
       app: "GymTracker ABC",
@@ -1023,7 +1260,11 @@
   global.GymStorage = {
     SCHEMA_VERSION,
     RIR_OPTIONS,
+    WEIGHT_STEP_PRESETS,
     MUSCLE_GROUPS,
+    TRAINING_METHODS,
+    CONSOLIDATION_MODES,
+    WEEKLY_VOLUME_LANDMARKS,
     uid,
     parseNum,
     normalizeName,
@@ -1033,7 +1274,11 @@
     inferMuscleGroup,
     isLegExercise,
     isHeavyLegExercise,
+    classifyExerciseType,
+    getRecommendedMethodForExercise,
+    getSecondaryMuscleGroups,
     getExerciseWeightStep,
+    syncExerciseWeightStep,
     estimateRecommendedRestSec,
     getDefaultCatalog,
     parseCatalogText,

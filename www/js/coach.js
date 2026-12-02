@@ -1,0 +1,1299 @@
+/* ==========================================================================
+   GYMTRACKER ABC — MOTORE INTERNO DI RAGIONAMENTO EVIDENCE-BASED (GymCoach)
+   Analisi multi-seduta, 6 metodi, consolidamento, recuperi, volume & 1-Click
+   ========================================================================== */
+(function (global) {
+  "use strict";
+
+  const S = global.GymStorage;
+
+  function formatDec(num) {
+    const n = Math.round(S.parseNum(num) * 10) / 10;
+    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ",");
+  }
+
+  function formatRestShort(sec) {
+    const s = Math.max(10, Math.round(Number(sec) || 60));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return r === 0 ? `${m}m` : `${m}m ${r}s`;
+  }
+
+  function parseRepsRange(repsTarget, focus) {
+    const nums = String(repsTarget || "").match(/\d+/g);
+    if (nums && nums.length >= 2) {
+      const a = parseInt(nums[0], 10);
+      const b = parseInt(nums[1], 10);
+      return { min: Math.min(a, b), max: Math.max(a, b) };
+    }
+    if (nums && nums.length === 1) {
+      const v = parseInt(nums[0], 10);
+      return { min: v, max: v };
+    }
+    if (focus === "Forza") return { min: 4, max: 6 };
+    if (focus === "Core") return { min: 12, max: 15 };
+    return { min: 8, max: 12 };
+  }
+
+  function parseRirNumeric(rirStr) {
+    const val = String(rirStr == null ? "" : rirStr).trim();
+    if (val === "0") return 0;
+    if (val === "1") return 1;
+    if (val === "2") return 2;
+    if (val === "3+" || val === "3") return 3;
+    return null;
+  }
+
+  function roundToStep(val, step) {
+    const v = S.parseNum(val);
+    if (v <= 0) return 0;
+    const st = S.parseNum(step) > 0 ? S.parseNum(step) : 2.5;
+    return Math.round(Math.round(v / st) * st * 100) / 100;
+  }
+
+  function getStartOfCurrentWeekMs(nowMs) {
+    const d = new Date(nowMs || Date.now());
+    const diffToMon = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - diffToMon);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
+  /**
+   * Calcola il volume settimanale per gruppo muscolare (serie dirette + 0.5 indirette opzionali)
+   * e classifica ogni muscolo rispetto ai landmarks MEV / MAV / MRV.
+   */
+  function computeWeeklyMuscleVolume(history, includeIndirect, sinceMs) {
+    const cutoff = typeof sinceMs === "number" ? sinceMs : getStartOfCurrentWeekMs();
+    const useInd = includeIndirect !== false;
+    const map = {};
+
+    (S.MUSCLE_GROUPS || []).forEach(mg => {
+      const lm = (S.WEEKLY_VOLUME_LANDMARKS && S.WEEKLY_VOLUME_LANDMARKS[mg]) || { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 };
+      map[mg] = {
+        muscleGroup: mg,
+        direct: 0,
+        indirect: 0,
+        total: 0,
+        volumeKg: 0,
+        landmarks: lm,
+        zone: "below_mev"
+      };
+    });
+
+    (history || []).forEach(sess => {
+      const t = new Date(sess.dateISO).getTime();
+      if (isNaN(t) || t < cutoff) return;
+      (sess.exercises || []).forEach(ex => {
+        const mg = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
+        const workingSets = (ex.sets || []).filter(s => !s.warmup && Math.round(S.parseNum(s.reps)) > 0);
+        if (!workingSets.length) return;
+        const count = workingSets.length;
+        const vol = workingSets.reduce((acc, s) => acc + S.parseNum(s.weight) * Math.round(S.parseNum(s.reps)), 0);
+
+        if (!map[mg]) {
+          map[mg] = {
+            muscleGroup: mg,
+            direct: 0,
+            indirect: 0,
+            total: 0,
+            volumeKg: 0,
+            landmarks: { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 },
+            zone: "below_mev"
+          };
+        }
+        map[mg].direct += count;
+        map[mg].volumeKg += vol;
+
+        if (useInd && typeof S.getSecondaryMuscleGroups === "function") {
+          const secList = S.getSecondaryMuscleGroups(mg, ex.name) || [];
+          secList.forEach(smg => {
+            if (map[smg]) {
+              map[smg].indirect = Math.round((map[smg].indirect + count * 0.5) * 10) / 10;
+            }
+          });
+        }
+      });
+    });
+
+    Object.keys(map).forEach(mg => {
+      const entry = map[mg];
+      entry.total = Math.round((entry.direct + (useInd ? entry.indirect : 0)) * 10) / 10;
+      const lm = entry.landmarks;
+      if (entry.total >= lm.mrv) {
+        entry.zone = "high_mrv";
+      } else if (entry.total >= lm.mev) {
+        entry.zone = "optimal_mav";
+      } else {
+        entry.zone = "below_mev";
+      }
+    });
+
+    return map;
+  }
+
+  function resolveAdviceStep(ex, topWeight, prefs) {
+    const customStep = ex && S.parseNum(ex.weightStep);
+    if (customStep > 0) return Math.round(customStep * 100) / 100;
+    if (S.isHeavyLegExercise(ex && ex.muscleGroup, ex && ex.name)) return 10;
+    if (topWeight >= 30) return 5;
+    return S.normalizeWeightStep(prefs && prefs.weightStep);
+  }
+
+  function getOptimalRestBounds(exType, isForza, methodId, isSuperset) {
+    if (methodId === "myo_reps") return { min: 15, rec: 20, max: 30 };
+    if (exType === "core") return { min: 45, rec: 60, max: 90 };
+    if (exType === "heavy_lower") {
+      return isForza ? { min: 150, rec: 180, max: 240 } : { min: 120, rec: 150, max: 180 };
+    }
+    if (exType === "isolation") {
+      if (isSuperset) return { min: 60, rec: 90, max: 120 };
+      return isForza ? { min: 90, rec: 105, max: 135 } : { min: 60, rec: 75, max: 105 };
+    }
+    // compound_upper
+    if (isSuperset) return { min: 90, rec: 120, max: 180 };
+    return isForza ? { min: 120, rec: 150, max: 210 } : { min: 90, rec: 120, max: 165 };
+  }
+
+  /**
+   * Stadio 1 — Estrazione fatti oggettivi da ultima seduta, storico recente, volume e recupero.
+   */
+  function extractFacts(ctx) {
+    const ex = ctx.ex || {};
+    const lastInfo = ctx.lastInfo;
+    const prefs = ctx.prefs || {};
+    const validSets = (lastInfo && Array.isArray(lastInfo.sets) ? lastInfo.sets : [])
+      .filter(s => !s.warmup && Math.round(S.parseNum(s.reps)) > 0)
+      .map(s => {
+        const w = S.parseNum(s.weight);
+        const r = Math.round(S.parseNum(s.reps));
+        return {
+          weight: w,
+          reps: r,
+          rir: s.rir || "-",
+          orm: S.calcEpley1RM(w, r)
+        };
+      });
+
+    const range = parseRepsRange(ex.repsTarget, ex.focus);
+    const isForza = ex.focus === "Forza" || ex.stimulus === "Forza";
+    const isCore = ex.focus === "Core" || ex.muscleGroup === "Core";
+    const categoryLabel = isForza ? "Forza" : (isCore ? "Core" : "Ipertrofia");
+    const exType = S.classifyExerciseType(ex.muscleGroup, ex.name, ex.focus);
+    const plannedSets = Math.max(1, parseInt(ctx.plannedSets || ex.sets, 10) || 3);
+
+    const weights = validSets.map(s => s.weight);
+    const repsList = validSets.map(s => s.reps);
+    const n = validSets.length;
+    const topWeight = n ? Math.max(...weights) : 0;
+    const minWeight = n ? Math.min(...weights) : 0;
+    const totalReps = repsList.reduce((a, b) => a + b, 0);
+    const avgReps = n ? totalReps / n : 0;
+    const minRepsDone = n ? Math.min(...repsList) : 0;
+    const maxRepsDone = n ? Math.max(...repsList) : 0;
+    const bestOrm = n ? Math.max(...validSets.map(s => s.orm)) : 0;
+
+    // Rilevazione pattern di carico tra le serie
+    let setPattern = "straight";
+    if (n >= 2 && topWeight > 0) {
+      const spreadPct = (topWeight - minWeight) / topWeight;
+      if (spreadPct <= 0.03) {
+        setPattern = "straight";
+      } else if (weights[0] >= topWeight * 0.99 && weights.slice(1).every(w => w <= weights[0] * 0.96)) {
+        setPattern = "top_backoff";
+      } else if (weights[n - 1] >= topWeight * 0.99 && weights[0] <= topWeight * 0.96) {
+        setPattern = "ascending";
+      } else {
+        setPattern = "mixed";
+      }
+    }
+
+    // Calo di ripetizioni intra-seduta (fatica acuta) sulle serie a carico uniforme
+    let repDropOffPct = 0;
+    if (setPattern === "straight" && n >= 2 && repsList[0] > 0) {
+      repDropOffPct = Math.max(0, Math.round(((repsList[0] - repsList[n - 1]) / repsList[0]) * 100));
+    }
+
+    const adviceStep = resolveAdviceStep(ex, topWeight, prefs);
+    const stepJumpPct = topWeight > 0 ? Math.round((adviceStep / topWeight) * 1000) / 10 : 0;
+    const incompleteVolume = n > 0 && n < plannedSets;
+
+    const hitTopCount = repsList.filter(r => r >= range.max).length;
+    const belowMinCount = repsList.filter(r => r < range.min).length;
+    const hitTopOnAll = n > 0 && hitTopCount === n;
+    const hitTopOnMajority = n > 0 && hitTopCount >= Math.ceil(n / 2);
+    const belowMinOnMajority = n > 0 && belowMinCount >= Math.ceil(n / 2);
+
+    // RIR: solo modificatore secondario (NESSUN bonus sull'1RM!)
+    const useRir = prefs.useRirInAdvice !== false;
+    const rirNums = useRir ? validSets.map(s => parseRirNumeric(s.rir)).filter(v => v !== null) : [];
+    const hasRir = rirNums.length > 0;
+    const avgRir = hasRir ? rirNums.reduce((a, b) => a + b, 0) / rirNums.length : null;
+    const isZeroRir = hasRir && avgRir <= 0.4;
+    const isEasyRir = hasRir && avgRir >= 2.5;
+
+    // Analisi storico multi-seduta (recentHistory[0] è la seduta più recente)
+    const rawRecent = Array.isArray(ctx.recentHistory) ? ctx.recentHistory : [];
+    const historySeries = rawRecent.length > 0
+      ? rawRecent
+      : (n > 0 ? [{ sets: validSets, dateISO: lastInfo && lastInfo.dateISO }] : []);
+
+    const histSummaries = historySeries.map(entry => {
+      const ws = (entry.sets || []).filter(s => !s.warmup && Math.round(S.parseNum(s.reps)) > 0);
+      const rArr = ws.map(s => Math.round(S.parseNum(s.reps)));
+      const wArr = ws.map(s => S.parseNum(s.weight));
+      const tw = wArr.length ? Math.max(...wArr) : 0;
+      const totR = rArr.reduce((a, b) => a + b, 0);
+      const bOrm = ws.length ? Math.max(...ws.map(s => S.calcEpley1RM(s.weight, s.reps))) : 0;
+      const rirs = useRir ? ws.map(s => parseRirNumeric(s.rir)).filter(v => v !== null) : [];
+      const aRir = rirs.length ? rirs.reduce((a, b) => a + b, 0) / rirs.length : null;
+      const topAll = ws.length > 0 && rArr.every(r => r >= range.max);
+      const cleanAll = ws.length >= plannedSets && rArr.every(r => r >= range.min);
+      const belowMaj = ws.length > 0 && rArr.filter(r => r < range.min).length >= Math.ceil(ws.length / 2);
+      const dropPct = (ws.length >= 2 && wArr[0] > 0 && Math.abs(wArr[0] - wArr[ws.length - 1]) / wArr[0] <= 0.03 && rArr[0] > 0)
+        ? Math.max(0, Math.round(((rArr[0] - rArr[ws.length - 1]) / rArr[0]) * 100))
+        : 0;
+      return {
+        dateISO: entry.dateISO || "",
+        count: ws.length,
+        topWeight: tw,
+        totalReps: totR,
+        minReps: rArr.length ? Math.min(...rArr) : 0,
+        bestOrm: bOrm,
+        avgRir: aRir,
+        topAll,
+        cleanAll,
+        belowMaj,
+        dropPct
+      };
+    });
+
+    // Conteggi consecutivi (2-for-2, giornate sotto target, sedute pulite, stallo)
+    let consecutiveTopHits = 0;
+    for (let i = 0; i < histSummaries.length; i++) {
+      const h = histSummaries[i];
+      if (h.topAll && h.count >= plannedSets && h.topWeight >= topWeight * 0.98) {
+        consecutiveTopHits++;
+      } else {
+        break;
+      }
+    }
+
+    let consecutiveBelowMin = 0;
+    for (let i = 0; i < histSummaries.length; i++) {
+      if (histSummaries[i].belowMaj) consecutiveBelowMin++;
+      else break;
+    }
+
+    let cleanSessionsCount = 0;
+    for (let i = 0; i < histSummaries.length; i++) {
+      const h = histSummaries[i];
+      if (h.cleanAll && h.dropPct <= (isForza ? 15 : 20)) cleanSessionsCount++;
+      else break;
+    }
+
+    let stagnationSessions = 0;
+    if (histSummaries.length >= 3 && topWeight > 0) {
+      const refW = histSummaries[0].topWeight;
+      let sameWeightRun = 1;
+      for (let i = 1; i < Math.min(4, histSummaries.length); i++) {
+        if (Math.abs(histSummaries[i].topWeight - refW) / Math.max(1, refW) <= 0.025) {
+          sameWeightRun++;
+        } else {
+          break;
+        }
+      }
+      if (sameWeightRun >= 3) {
+        const newest = histSummaries[0];
+        const oldest = histSummaries[sameWeightRun - 1];
+        const ormGainPct = oldest.bestOrm > 0 ? ((newest.bestOrm - oldest.bestOrm) / oldest.bestOrm) : 0;
+        const repGain = newest.totalReps - oldest.totalReps;
+        if (ormGainPct < 0.01 && repGain <= 1 && !hitTopOnAll) {
+          stagnationSessions = sameWeightRun;
+        }
+      }
+    }
+
+    const hadGoodPreviousSession = histSummaries.length >= 2 && !histSummaries[1].belowMaj;
+
+    // Risoluzione metodo attivo
+    const exMethod = ex.progressionMethod && S.TRAINING_METHODS[ex.progressionMethod] ? ex.progressionMethod : "auto";
+    const prefMethod = prefs.defaultProgressionMethod && S.TRAINING_METHODS[prefs.defaultProgressionMethod] ? prefs.defaultProgressionMethod : "auto";
+    let methodId;
+    let methodSource = "auto";
+    if (exMethod !== "auto") {
+      methodId = exMethod;
+      methodSource = "exercise";
+    } else if (setPattern === "top_backoff") {
+      methodId = "top_backoff";
+      methodSource = "detected";
+    } else if (prefMethod !== "auto") {
+      methodId = prefMethod;
+      methodSource = "global";
+    } else {
+      methodId = S.getRecommendedMethodForExercise(ex, prefs.trainingGoal || "Misto");
+      methodSource = "auto";
+    }
+
+    // Valutazione recupero
+    const currentRestSec = Math.max(10, parseInt(ex.restSec, 10) || 90);
+    const restBounds = getOptimalRestBounds(exType, isForza, methodId, Boolean(ctx.isSuperset));
+    const dropThreshold = isForza ? 20 : 30;
+    const highDropOff = repDropOffPct > dropThreshold;
+    let suggestedRestSec = null;
+    let restIssue = null;
+    if (highDropOff && currentRestSec < restBounds.max) {
+      suggestedRestSec = Math.min(restBounds.max, Math.max(restBounds.rec, Math.ceil((currentRestSec + 30) / 15) * 15));
+      restIssue = "dropoff_short_rest";
+    } else if (currentRestSec < restBounds.min && methodId !== "myo_reps") {
+      suggestedRestSec = restBounds.rec;
+      restIssue = "below_optimal_rest";
+    }
+
+    const consolidationMode = (prefs.consolidationMode && S.CONSOLIDATION_MODES[prefs.consolidationMode])
+      ? prefs.consolidationMode
+      : "balanced";
+
+    return {
+      validSets,
+      n,
+      range,
+      isForza,
+      isCore,
+      categoryLabel,
+      exType,
+      plannedSets,
+      topWeight,
+      minWeight,
+      totalReps,
+      avgReps,
+      minRepsDone,
+      maxRepsDone,
+      bestOrm,
+      setPattern,
+      repDropOffPct,
+      dropThreshold,
+      highDropOff,
+      adviceStep,
+      stepJumpPct,
+      incompleteVolume,
+      hitTopCount,
+      belowMinCount,
+      hitTopOnAll,
+      hitTopOnMajority,
+      belowMinOnMajority,
+      useRir,
+      hasRir,
+      avgRir,
+      isZeroRir,
+      isEasyRir,
+      histSummaries,
+      consecutiveTopHits,
+      consecutiveBelowMin,
+      cleanSessionsCount,
+      stagnationSessions,
+      hadGoodPreviousSession,
+      methodId,
+      methodSource,
+      methodMeta: S.TRAINING_METHODS[methodId] || S.TRAINING_METHODS.double,
+      consolidationMode,
+      currentRestSec,
+      restBounds,
+      suggestedRestSec,
+      restIssue,
+      sessionMuscleSets: Math.max(plannedSets, parseInt(ctx.sessionMuscleSets, 10) || plannedSets),
+      weeklyMuscleInfo: ctx.weeklyMuscleInfo || null,
+      isLiveEstimate: Boolean(ctx.isLiveEstimate)
+    };
+  }
+
+  /**
+   * Valuta necessità di scarico (deload) su base multi-seduta e volume settimanale.
+   */
+  function evaluateDeload(facts) {
+    const hs = facts.histSummaries;
+    if (hs.length < 2 || facts.topWeight <= 0) return null;
+
+    const deloadStep = facts.adviceStep >= 10 ? 5 : Math.min(2.5, facts.adviceStep);
+    const deloadWeight = Math.max(0, roundToStep(facts.topWeight * 0.85, deloadStep));
+
+    // Trigger 1: 1RM in calo per 3 sedute consecutive >= 5%
+    if (
+      hs.length >= 3 &&
+      hs[0].bestOrm > 0 &&
+      hs[0].bestOrm < hs[1].bestOrm &&
+      hs[1].bestOrm < hs[2].bestOrm &&
+      ((hs[2].bestOrm - hs[0].bestOrm) / hs[2].bestOrm) >= 0.05
+    ) {
+      return {
+        reason: "1RM in calo per 3 sedute consecutive (≥5%): scarico (−15% carico) per smaltire fatica accumulata.",
+        deloadWeight,
+        targetReps: facts.range.min,
+        reduceSets: facts.plannedSets >= 4
+      };
+    }
+
+    // Trigger 2: 2 sedute consecutive sotto il minimo (a cedimento o con calo marcato)
+    if (
+      facts.consecutiveBelowMin >= 2 &&
+      ((hs[0].avgRir !== null && hs[0].avgRir <= 0.5 && hs[1].avgRir !== null && hs[1].avgRir <= 0.5) ||
+        (hs[0].minReps < facts.range.min - 1 && hs[1].minReps < facts.range.min - 1))
+    ) {
+      return {
+        reason: "2 sedute consecutive sotto il target con alta fatica: uno scarico (−15%) accelera il recupero.",
+        deloadWeight,
+        targetReps: facts.range.min,
+        reduceSets: facts.plannedSets >= 4
+      };
+    }
+
+    // Trigger 3: stallo 3+ sedute mentre il muscolo è in zona alta/MRV
+    if (
+      facts.stagnationSessions >= 3 &&
+      facts.weeklyMuscleInfo &&
+      facts.weeklyMuscleInfo.zone === "high_mrv"
+    ) {
+      return {
+        reason: `Stallo da ${facts.stagnationSessions} sedute con volume settimanale alto (${formatDec(facts.weeklyMuscleInfo.total)} serie su ${facts.weeklyMuscleInfo.muscleGroup}): settimana di scarico consigliata.`,
+        deloadWeight,
+        targetReps: facts.range.min,
+        reduceSets: true
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Calcolo automatico aumento numero di serie (es. 3 -> 4 serie) con 5 criteri evidence-based.
+   */
+  function evaluateSetProgression(facts, deload) {
+    if (facts.isLiveEstimate || deload || facts.topWeight <= 0) return null;
+    if (facts.methodId === "myo_reps") return null;
+
+    const maxExSets = facts.isForza ? 4 : 5;
+    if (facts.plannedSets < 2 || facts.plannedSets >= maxExSets) return null;
+
+    // Cap anti junk-volume in singola seduta (5-8 serie per gruppo muscolare)
+    if (facts.sessionMuscleSets >= 8) return null;
+
+    // Margine settimanale sotto MAV alto / MRV
+    const wInfo = facts.weeklyMuscleInfo;
+    if (wInfo && (wInfo.zone === "high_mrv" || wInfo.total >= wInfo.landmarks.mavHigh)) {
+      return null;
+    }
+
+    // Qualità dimostrata: nessuna serie sotto range, basso drop-off, non a RIR 0, almeno 2 sedute pulite
+    if (facts.incompleteVolume || facts.belowMinCount > 0 || facts.isZeroRir) return null;
+    const maxDrop = facts.isForza ? 15 : 20;
+    if (facts.repDropOffPct > maxDrop) return null;
+    if (facts.cleanSessionsCount < 2) return null;
+
+    const nextSets = facts.plannedSets + 1;
+    const isLowWeeklyVol = wInfo && (wInfo.zone === "below_mev" || wInfo.total < wInfo.landmarks.mavLow);
+    const isSteepJumpBridge = facts.hitTopOnAll && facts.stepJumpPct > 10;
+    const isPlateauBridge = facts.stagnationSessions >= 2;
+
+    if (!isLowWeeklyVol && !isSteepJumpBridge && !isPlateauBridge) return null;
+
+    let reason;
+    if (isLowWeeklyVol) {
+      reason = `${facts.plannedSets} serie chiuse bene per ${facts.cleanSessionsCount} sedute (calo ${facts.repDropOffPct}%) e volume settimanale su ${wInfo.muscleGroup} ancora basso (${formatDec(wInfo.total)}/${wInfo.landmarks.mavLow}–${wInfo.landmarks.mavHigh} serie): ha senso passare a ${nextSets} serie.`;
+    } else if (isSteepJumpBridge) {
+      reason = `Il salto di carico (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%) è ampio e chiudi ${facts.plannedSets} serie pulite (calo ${facts.repDropOffPct}%): passare a ${nextSets} serie consolida il volume (+${Math.round((1 / facts.plannedSets) * 100)}%) prima del salto.`;
+    } else {
+      reason = `Stallo da ${facts.stagnationSessions} sedute ma con basso calo intra-seduta (${facts.repDropOffPct}%) e margine di volume: aggiungere la ${nextSets}ª serie sblocca lo stimolo.`;
+    }
+
+    return {
+      nextSets,
+      reason,
+      weight: facts.topWeight,
+      reps: Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps)))
+    };
+  }
+
+  /**
+   * Decide se consolidare 1 seduta o aumentare subito il carico (profilo Bilanciato / Conservativo / Diretto).
+   */
+  function shouldConsolidateBeforeJump(facts) {
+    if (facts.consolidationMode === "direct") {
+      return { consolidate: false, why: "Profilo Diretto: aumento immediato al raggiungimento del tetto." };
+    }
+
+    // Margine schiacciante (+2 rip. oltre il tetto o RIR 3+) -> salita sempre giustificata
+    if (facts.avgReps >= facts.range.max + 2 || facts.isEasyRir) {
+      return { consolidate: false, why: "Margine evidente oltre il target: carico pronto per salire subito." };
+    }
+
+    // 2ª seduta consecutiva al tetto (regola NSCA 2-for-2) -> confermato!
+    if (facts.consecutiveTopHits >= 2) {
+      return { consolidate: false, why: `Target chiuso per ${facts.consecutiveTopHits} sedute consecutive (regola 2-for-2): peso consolidato.` };
+    }
+
+    if (facts.consolidationMode === "conservative") {
+      return {
+        consolidate: true,
+        why: "Profilo Conservativo (2-for-2): consolida questo peso per 1 altra seduta per proteggere tendini e tecnica prima di salire."
+      };
+    }
+
+    // Profilo Bilanciato (default):
+    if (facts.isZeroRir) {
+      return {
+        consolidate: true,
+        why: "Target chiuso al limite (RIR 0): stabilizza 1 seduta per consolidare tecnica e controllo prima di aumentare."
+      };
+    }
+    if (facts.stepJumpPct > 10) {
+      return {
+        consolidate: true,
+        why: `1ª chiusura del target prima di un salto ampio (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%): stabilizza 1 seduta (o testa il nuovo peso solo sulla Serie 1).`
+      };
+    }
+    if (facts.isForza && !facts.hasRir && facts.repDropOffPct > 10) {
+      return {
+        consolidate: true,
+        why: "In Forza il carico va consolidato con velocità costante su tutte le serie prima di salire."
+      };
+    }
+    return {
+      consolidate: false,
+      why: `Salto sostenibile (+${facts.stepJumpPct}%) e chiusura pulita su tutte le serie: pronto a progredire.`
+    };
+  }
+
+  function buildDdpBridgeSets(facts, incWeight) {
+    const sets = [];
+    for (let i = 0; i < facts.plannedSets; i++) {
+      if (i === 0) {
+        sets.push({ weight: incWeight, reps: facts.range.min });
+      } else {
+        sets.push({ weight: facts.topWeight, reps: facts.range.max });
+      }
+    }
+    return sets;
+  }
+
+  /**
+   * Stadio 2 — Motore principale per esercizio.
+   */
+  function evaluateExercise(ctx) {
+    const facts = extractFacts(ctx);
+    const reasoning = [];
+
+    if (!facts.n) return null;
+
+    if (facts.topWeight <= 0) {
+      return {
+        action: "calibrate",
+        methodId: facts.methodId,
+        methodLabel: facts.methodMeta.shortLabel,
+        categoryLabel: facts.categoryLabel,
+        title: "Imposta il carico di riferimento",
+        reason: "Registra almeno una serie allenante con carico in kg per attivare il motore di consigli.",
+        diagnosticTip: "",
+        suggestedWeight: null,
+        suggestedReps: null,
+        suggestedSets: null,
+        actions: [],
+        reasoning: [{ icon: "ℹ️", label: "Calibrazione", detail: "Nessun carico > 0 kg registrato nell'ultima seduta." }],
+        deload: null,
+        setProgression: null
+      };
+    }
+
+    const incWeight = Math.round((facts.topWeight + facts.adviceStep) * 100) / 100;
+    const decWeight = Math.max(0, Math.round((facts.topWeight - facts.adviceStep) * 100) / 100);
+    const deload = evaluateDeload(facts);
+    const setProg = evaluateSetProgression(facts, deload);
+
+    // Popola i fatti base nel trace di ragionamento
+    reasoning.push({
+      icon: "🎯",
+      label: `Metodo attivo: ${facts.methodMeta.label}`,
+      detail: `Scopo ${facts.categoryLabel} (${facts.plannedSets}×${facts.range.min}–${facts.range.max}) · Incremento ±${formatDec(facts.adviceStep)} kg (${facts.stepJumpPct > 0 ? "+" + facts.stepJumpPct + "%" : "—"}).`
+    });
+    reasoning.push({
+      icon: "📊",
+      label: `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
+      detail: `Carico top ${formatDec(facts.topWeight)} kg · Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps})${facts.repDropOffPct > 0 ? " · Calo S1→ultima: " + facts.repDropOffPct + "%" : ""}${facts.hasRir ? " · RIR medio " + formatDec(facts.avgRir) : ""}.`
+    });
+    if (facts.histSummaries.length >= 2) {
+      reasoning.push({
+        icon: "🗓️",
+        label: `Trend multi-seduta (${facts.histSummaries.length} sedute)`,
+        detail: `Conferme al tetto: ${facts.consecutiveTopHits} · Sedute sotto minimo: ${facts.consecutiveBelowMin}${facts.stagnationSessions >= 3 ? " · Stallo rilevato (" + facts.stagnationSessions + " sedute)" : ""}.`
+      });
+    }
+    if (facts.weeklyMuscleInfo) {
+      const w = facts.weeklyMuscleInfo;
+      const zLbl = w.zone === "below_mev" ? "Sotto MEV" : (w.zone === "high_mrv" ? "Alto / MRV" : "Ottimale MAV");
+      reasoning.push({
+        icon: "🧱",
+        label: `Volume settimanale ${w.muscleGroup}`,
+        detail: `${formatDec(w.total)} serie effettive (${w.direct} dir.${w.indirect > 0 ? " + " + formatDec(w.indirect) + " ind." : ""}) · Zona: ${zLbl} (target ${w.landmarks.mavLow}–${w.landmarks.mavHigh}).`
+      });
+    }
+
+    let result = null;
+
+    // ------------------------------------------------------------------
+    // GESTIONE VOLUME INCOMPLETO (es. fatte 1-2 serie su 4 pianificate)
+    // ------------------------------------------------------------------
+    if (facts.incompleteVolume && !facts.isLiveEstimate && facts.avgReps < facts.range.max + 3 && !facts.belowMinOnMajority) {
+      reasoning.push({
+        icon: "⚠️",
+        label: "Volume incompleto",
+        detail: `Hai svolto ${facts.n} serie su ${facts.plannedSets} pianificate: completa prima tutte le serie prima di salire di peso.`
+      });
+      result = {
+        action: "maintain",
+        title: `🎯 Completa ${facts.plannedSets} serie a ${formatDec(facts.topWeight)} kg`,
+        reason: `Nell'ultima seduta hai registrato ${facts.n}/${facts.plannedSets} serie: chiudi tutto il volume previsto prima di aumentare il carico.`,
+        suggestedWeight: facts.topWeight,
+        suggestedReps: Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps))),
+        suggestedSets: null,
+        actions: [{
+          type: "apply_uniform",
+          primary: true,
+          label: `Applica ${formatDec(facts.topWeight)} kg × ${Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps)))}`,
+          payload: { weight: facts.topWeight, reps: Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps))) }
+        }]
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 1: TOP-SET + BACK-OFF (RPT)
+    // ------------------------------------------------------------------
+    if (!result && facts.methodId === "top_backoff") {
+      const topSet = facts.validSets[0];
+      const topW = topSet.weight;
+      const topR = topSet.reps;
+      const backOffRangeMin = Math.min(15, facts.range.max + 2);
+      const backOffRangeMax = Math.min(18, backOffRangeMin + 2);
+      const alreadyScaled = facts.setPattern === "top_backoff" && facts.n >= 2;
+      const backSets = alreadyScaled ? facts.validSets.slice(1) : [];
+      const curBackW = alreadyScaled
+        ? Math.max(...backSets.map(s => s.weight))
+        : Math.max(facts.adviceStep, roundToStep(topW * 0.9, facts.adviceStep));
+
+      let nextTopW = topW;
+      let nextTopR = Math.min(facts.range.max, Math.max(facts.range.min, topR + 1));
+      let action = "maintain";
+      let title;
+      let reason;
+
+      if (topR < facts.range.min) {
+        if (facts.consecutiveBelowMin <= 1 && facts.hadGoodPreviousSession && topR >= facts.range.min - 1) {
+          action = "maintain";
+          nextTopW = topW;
+          nextTopR = facts.range.min;
+          title = `🎯 Giornata no: mantieni Top-Set ${formatDec(topW)} kg`;
+          reason = `Top-Set leggermente sotto (${topR} < ${facts.range.min}), ma la seduta precedente era positiva: riprova prima di ridurre.`;
+        } else {
+          action = "decrease";
+          nextTopW = Math.max(0, Math.round((topW - facts.adviceStep) * 100) / 100);
+          nextTopR = facts.range.min;
+          title = `📉 Riduci Top-Set a ${formatDec(nextTopW)} kg (−${formatDec(facts.adviceStep)} kg)`;
+          reason = `Top-Set sotto il target (${topR} < ${facts.range.min}): alleggerisci per ritrovare esplosività sulla Serie 1.`;
+        }
+      } else if (topR >= facts.range.max) {
+        const cons = shouldConsolidateBeforeJump(Object.assign({}, facts, {
+          hitTopOnAll: true,
+          avgReps: topR,
+          topWeight: topW
+        }));
+        if (cons.consolidate) {
+          action = "consolidate";
+          nextTopW = topW;
+          nextTopR = facts.range.max;
+          title = `🛡️ Consolida Top-Set ${formatDec(topW)} kg × ${facts.range.max}`;
+          reason = cons.why;
+        } else {
+          action = "increase";
+          nextTopW = Math.round((topW + facts.adviceStep) * 100) / 100;
+          nextTopR = facts.range.min;
+          title = `📈 Top-Set → ${formatDec(nextTopW)} kg (+${formatDec(facts.adviceStep)} kg)`;
+          reason = `Top-Set chiuso (${formatDec(topW)} kg × ${topR}): sali a ${formatDec(nextTopW)} kg × ${facts.range.min} e scala i Back-Off al −10%.`;
+        }
+      } else {
+        title = `🎯 Mantieni Top-Set ${formatDec(topW)} kg (punta a ${nextTopR} rip.)`;
+        reason = alreadyScaled
+          ? `Top-Set a ${topR}/${facts.range.max} rip. · Back-Off a ${formatDec(curBackW)} kg: aggiungi +1 rip. al Top-Set.`
+          : `Imposta la struttura Top-Set + Back-Off: Serie 1 a ${formatDec(topW)} kg × ${nextTopR}, Serie 2–${facts.plannedSets} a ${formatDec(curBackW)} kg × ${backOffRangeMin}.`;
+      }
+
+      const nextBackW = Math.max(
+        facts.adviceStep,
+        Math.min(nextTopW - facts.adviceStep, roundToStep(nextTopW * 0.9, facts.adviceStep))
+      );
+      const backClosedAll = alreadyScaled && backSets.every(s => s.reps >= backOffRangeMax);
+      const finalBackW = (action === "maintain" && backClosedAll && curBackW + facts.adviceStep < nextTopW)
+        ? Math.round((curBackW + facts.adviceStep) * 100) / 100
+        : (action === "increase" || action === "decrease" ? nextBackW : curBackW);
+      const finalBackR = (action === "maintain" && alreadyScaled && !backClosedAll)
+        ? Math.min(backOffRangeMax, Math.max(backOffRangeMin, Math.round(backSets.reduce((a, b) => a + b.reps, 0) / backSets.length) + 1))
+        : backOffRangeMin;
+
+      const suggestedSets = [];
+      for (let i = 0; i < facts.plannedSets; i++) {
+        suggestedSets.push(i === 0 ? { weight: nextTopW, reps: nextTopR } : { weight: finalBackW, reps: finalBackR });
+      }
+
+      reasoning.push({
+        icon: "⚡",
+        label: "Valutazione Top-Set + Back-Off",
+        detail: `Top-Set ${formatDec(nextTopW)} kg × ${nextTopR} · ${Math.max(0, facts.plannedSets - 1)} Back-Off a ${formatDec(finalBackW)} kg × ${finalBackR} (~90%).`
+      });
+
+      result = {
+        action,
+        title,
+        reason,
+        suggestedWeight: nextTopW,
+        suggestedReps: nextTopR,
+        suggestedSets,
+        actions: [{
+          type: "apply_sets",
+          primary: true,
+          label: `Applica Top ${formatDec(nextTopW)}×${nextTopR} + Back ${formatDec(finalBackW)}×${finalBackR}`,
+          payload: { sets: suggestedSets }
+        }]
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 2: DOPPIA PROGRESSIONE DINAMICA (DDP — per singola serie)
+    // ------------------------------------------------------------------
+    if (!result && facts.methodId === "dynamic_double") {
+      if (facts.belowMinOnMajority && (facts.consecutiveBelowMin >= 2 || facts.minRepsDone < facts.range.min - 2)) {
+        result = {
+          action: "decrease",
+          title: `📉 Riduci a ${formatDec(decWeight)} kg (−${formatDec(facts.adviceStep)} kg)`,
+          reason: `Ripetizioni sotto il target (${facts.minRepsDone} < ${facts.range.min}) su più serie: rientra nel range ${facts.range.min}–${facts.range.max}.`,
+          suggestedWeight: decWeight,
+          suggestedReps: facts.range.min,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Applica ${formatDec(decWeight)} kg × ${facts.range.min}`,
+            payload: { weight: decWeight, reps: facts.range.min }
+          }]
+        };
+      } else if (facts.belowMinOnMajority && facts.consecutiveBelowMin <= 1 && facts.hadGoodPreviousSession) {
+        result = {
+          action: "maintain",
+          title: `🎯 Giornata no: mantieni ${formatDec(facts.topWeight)} kg`,
+          reason: `1 sola seduta sotto il minimo (${facts.minRepsDone} < ${facts.range.min}) dopo una seduta positiva: mantieni il carico e riprova.`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: facts.range.min,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Mantieni ${formatDec(facts.topWeight)} kg × ${facts.range.min}`,
+            payload: { weight: facts.topWeight, reps: facts.range.min }
+          }]
+        };
+      } else {
+        const consAll = facts.hitTopOnAll ? shouldConsolidateBeforeJump(facts) : { consolidate: false, why: "" };
+        if (facts.hitTopOnAll && consAll.consolidate) {
+          const bridgeSets = buildDdpBridgeSets(facts, incWeight);
+          reasoning.push({ icon: "🛡️", label: "Consolidamento Bilanciato", detail: consAll.why });
+          result = {
+            action: "consolidate",
+            title: `🛡️ Consolida ${formatDec(facts.topWeight)} kg × ${facts.range.max} (1 seduta)`,
+            reason: consAll.why,
+            suggestedWeight: facts.topWeight,
+            suggestedReps: facts.range.max,
+            suggestedSets: null,
+            actions: [
+              {
+                type: "apply_uniform",
+                primary: true,
+                label: `Consolida ${formatDec(facts.topWeight)} kg × ${facts.range.max}`,
+                payload: { weight: facts.topWeight, reps: facts.range.max }
+              },
+              {
+                type: "apply_sets",
+                primary: false,
+                label: `Prova ${formatDec(incWeight)} kg solo su Serie 1`,
+                payload: { sets: bridgeSets }
+              }
+            ]
+          };
+        } else {
+          const perSetPlan = [];
+          const upgradedIndices = [];
+          for (let i = 0; i < facts.plannedSets; i++) {
+            const prev = facts.validSets[i] || facts.validSets[facts.validSets.length - 1];
+            const prevRir = facts.useRir ? parseRirNumeric(prev.rir) : null;
+            const setReady = prev.reps >= facts.range.max && !(prevRir === 0 && facts.stepJumpPct > 10);
+            if (setReady) {
+              const nw = Math.round((prev.weight + facts.adviceStep) * 100) / 100;
+              perSetPlan.push({ weight: nw, reps: facts.range.min });
+              upgradedIndices.push(i + 1);
+            } else {
+              perSetPlan.push({
+                weight: prev.weight,
+                reps: Math.min(facts.range.max, Math.max(facts.range.min, prev.reps + 1))
+              });
+            }
+          }
+
+          if (upgradedIndices.length === facts.plannedSets) {
+            result = {
+              action: "increase",
+              title: `📈 Aumenta tutte le serie a ${formatDec(perSetPlan[0].weight)} kg (+${formatDec(facts.adviceStep)} kg)`,
+              reason: `Tutte le serie hanno chiuso ${facts.range.max}+ rip.: sali di +${formatDec(facts.adviceStep)} kg ripartendo da ${facts.range.min} rip.`,
+              suggestedWeight: perSetPlan[0].weight,
+              suggestedReps: facts.range.min,
+              suggestedSets: perSetPlan,
+              actions: [{
+                type: "apply_sets",
+                primary: true,
+                label: `Applica ${formatDec(perSetPlan[0].weight)} kg × ${facts.range.min}`,
+                payload: { sets: perSetPlan }
+              }]
+            };
+          } else if (upgradedIndices.length > 0) {
+            const summaryTxt = perSetPlan.map((s, idx) => `S${idx + 1}: ${formatDec(s.weight)}×${s.reps}`).join(" · ");
+            reasoning.push({
+              icon: "🔄",
+              label: "Progressione per singola serie (DDP)",
+              detail: `Serie ${upgradedIndices.join(", ")} al tetto (${facts.range.max}+ rip.) → salgono subito di +${formatDec(facts.adviceStep)} kg; le altre restano al peso attuale puntando a +1 rip.`
+            });
+            result = {
+              action: "increase",
+              title: `📈 Sali su Serie ${upgradedIndices.join(", ")} → ${formatDec(perSetPlan[upgradedIndices[0] - 1].weight)} kg`,
+              reason: `DDP: non restare bloccato dall'ultima serie. Piano consigliato: ${summaryTxt}.`,
+              suggestedWeight: perSetPlan[0].weight,
+              suggestedReps: perSetPlan[0].reps,
+              suggestedSets: perSetPlan,
+              actions: [{
+                type: "apply_sets",
+                primary: true,
+                label: `Applica piano serie (${summaryTxt})`,
+                payload: { sets: perSetPlan }
+              }]
+            };
+          } else {
+            const targetR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps) + 1));
+            result = {
+              action: "maintain",
+              title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg · punta a +1 rip.`,
+              reason: `Nessuna serie ha ancora chiuso ${facts.range.max} rip.: aggiungi ripetizioni pulite verso il tetto del range.`,
+              suggestedWeight: facts.topWeight,
+              suggestedReps: targetR,
+              suggestedSets: perSetPlan,
+              actions: [{
+                type: "apply_sets",
+                primary: true,
+                label: `Applica target (+1 rip. a ${formatDec(facts.topWeight)} kg)`,
+                payload: { sets: perSetPlan }
+              }]
+            };
+          }
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 3: REP-GOAL (Ripetizioni Totali — ottimo per isolamenti/Core)
+    // ------------------------------------------------------------------
+    if (!result && facts.methodId === "rep_goal") {
+      const repGoal = facts.plannedSets * facts.range.max;
+      const minGoal = facts.plannedSets * facts.range.min;
+      reasoning.push({
+        icon: "🔢",
+        label: `Obiettivo Rep-Goal: ${facts.totalReps} / ${repGoal} rip.`,
+        detail: `Minimo accettabile ${minGoal} rip. su ${facts.plannedSets} serie (range ${facts.range.min}–${facts.range.max}).`
+      });
+
+      if (facts.totalReps < minGoal - 2 && (facts.consecutiveBelowMin >= 2 || facts.totalReps < minGoal - facts.plannedSets)) {
+        result = {
+          action: "decrease",
+          title: `📉 Riduci a ${formatDec(decWeight)} kg (−${formatDec(facts.adviceStep)} kg)`,
+          reason: `Totale ${facts.totalReps} rip. sotto il minimo (${minGoal}): alleggerisci per accumulare volume pulito.`,
+          suggestedWeight: decWeight,
+          suggestedReps: facts.range.min,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Applica ${formatDec(decWeight)} kg × ${facts.range.min}`,
+            payload: { weight: decWeight, reps: facts.range.min }
+          }]
+        };
+      } else if (facts.totalReps >= repGoal) {
+        const cons = shouldConsolidateBeforeJump(Object.assign({}, facts, { hitTopOnAll: true }));
+        if (cons.consolidate) {
+          const bridgeSets = buildDdpBridgeSets(facts, incWeight);
+          result = {
+            action: "consolidate",
+            title: `🛡️ Consolida ${formatDec(facts.topWeight)} kg (${facts.totalReps}/${repGoal} rip.)`,
+            reason: cons.why,
+            suggestedWeight: facts.topWeight,
+            suggestedReps: facts.range.max,
+            suggestedSets: null,
+            actions: [
+              {
+                type: "apply_uniform",
+                primary: true,
+                label: `Consolida ${formatDec(facts.topWeight)} kg`,
+                payload: { weight: facts.topWeight, reps: facts.range.max }
+              },
+              {
+                type: "apply_sets",
+                primary: false,
+                label: `Prova ${formatDec(incWeight)} kg su Serie 1`,
+                payload: { sets: bridgeSets }
+              }
+            ]
+          };
+        } else {
+          result = {
+            action: "increase",
+            title: `📈 Aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
+            reason: `Rep-Goal centrato (${facts.totalReps}/${repGoal} rip. totali): sali di +${formatDec(facts.adviceStep)} kg ripartendo da ${facts.range.min} rip.`,
+            suggestedWeight: incWeight,
+            suggestedReps: facts.range.min,
+            suggestedSets: null,
+            actions: [{
+              type: "apply_uniform",
+              primary: true,
+              label: `Applica ${formatDec(incWeight)} kg × ${facts.range.min}`,
+              payload: { weight: incWeight, reps: facts.range.min }
+            }]
+          };
+        }
+      } else {
+        const missing = repGoal - facts.totalReps;
+        const nextR = Math.min(facts.range.max, Math.max(facts.range.min, Math.ceil((facts.totalReps + Math.min(3, missing)) / facts.plannedSets)));
+        result = {
+          action: "maintain",
+          title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg (${facts.totalReps}/${repGoal} rip.)`,
+          reason: `Mancano ${missing} rip. complessive per chiudere il Rep-Goal (${repGoal}): punta ad aggiungere +1/2 rip. totali.`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: nextR,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Imposta ${formatDec(facts.topWeight)} kg × ${nextR}`,
+            payload: { weight: facts.topWeight, reps: nextR }
+          }]
+        };
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 4: WAVE LOADING (3 Onde su sedute consecutive — Forza)
+    // ------------------------------------------------------------------
+    if (!result && facts.methodId === "wave") {
+      const midReps = Math.max(facts.range.min, Math.round((facts.range.min + facts.range.max) / 2));
+      const step = facts.adviceStep;
+      // Deduce fase dell'ultima seduta in base alle ripetizioni medie nel range
+      let nextWaveLabel;
+      let nextW;
+      let nextR;
+      let action = "increase";
+      if (facts.belowMinOnMajority) {
+        action = "decrease";
+        nextWaveLabel = "Reset Onda 1 (Accumulo)";
+        nextW = decWeight;
+        nextR = facts.range.max;
+      } else if (facts.avgReps >= facts.range.max) {
+        // Completata Onda 1 (Accumulo) -> passa a Onda 2 (Intensificazione)
+        nextWaveLabel = "Onda 2 · Intensificazione";
+        nextW = incWeight;
+        nextR = midReps;
+      } else if (facts.avgReps > facts.range.min) {
+        // Completata Onda 2 -> passa a Onda 3 (Picco)
+        nextWaveLabel = "Onda 3 · Picco Neurale";
+        nextW = incWeight;
+        nextR = facts.range.min;
+      } else {
+        // Completata Onda 3 (Picco) -> nuova Onda 1 con base alzata (−step rispetto al picco = vecchia base + step!)
+        action = "maintain";
+        nextWaveLabel = "Nuovo Ciclo · Onda 1 (Accumulo +base)";
+        nextW = Math.max(step, Math.round((facts.topWeight - step) * 100) / 100);
+        nextR = facts.range.max;
+      }
+
+      reasoning.push({
+        icon: "🌊",
+        label: nextWaveLabel,
+        detail: `Ciclo 3 onde: Accumulo (${facts.range.max} rip.) → Intensificazione (+${formatDec(step)} kg × ${midReps}) → Picco (+${formatDec(step * 2)} kg × ${facts.range.min}).`
+      });
+
+      result = {
+        action,
+        title: `🌊 ${nextWaveLabel}: ${formatDec(nextW)} kg × ${nextR}`,
+        reason: `Progressione ondulatoria per stimolare il SNC senza stallo lineare: ${facts.plannedSets} serie × ${nextR} rip. a ${formatDec(nextW)} kg.`,
+        suggestedWeight: nextW,
+        suggestedReps: nextR,
+        suggestedSets: null,
+        actions: [{
+          type: "apply_uniform",
+          primary: true,
+          label: `Applica ${formatDec(nextW)} kg × ${nextR}`,
+          payload: { weight: nextW, reps: nextR }
+        }]
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 5: MYO-REPS / REST-PAUSE (Isolamenti alta densità)
+    // ------------------------------------------------------------------
+    if (!result && facts.methodId === "myo_reps") {
+      const actSet = facts.validSets[0];
+      const miniSets = facts.validSets.slice(1);
+      const miniGoodCount = miniSets.filter(s => s.reps >= 3).length;
+      const activationTarget = Math.max(12, facts.range.max);
+
+      if (actSet.reps >= activationTarget && (miniGoodCount >= 3 || (miniSets.length === 0 && actSet.reps >= activationTarget + 2))) {
+        result = {
+          action: "increase",
+          title: `📈 Myo-Reps: aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
+          reason: `Attivazione chiusa (${actSet.reps} rip.) con ${miniGoodCount} mini-serie solide: sali di carico mantenendo pause da 15–20s.`,
+          suggestedWeight: incWeight,
+          suggestedReps: Math.max(12, facts.range.min),
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Applica ${formatDec(incWeight)} kg`,
+            payload: { weight: incWeight, reps: Math.max(12, facts.range.min) }
+          }]
+        };
+      } else if (actSet.reps < Math.max(10, facts.range.min - 2)) {
+        result = {
+          action: "decrease",
+          title: `📉 Myo-Reps: scendi a ${formatDec(decWeight)} kg`,
+          reason: `Serie di attivazione troppo corta (${actSet.reps} rip.): per le Myo-Reps serve attivare almeno 12–15 rip. prima delle mini-serie.`,
+          suggestedWeight: decWeight,
+          suggestedReps: Math.max(12, facts.range.min),
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Applica ${formatDec(decWeight)} kg × ${Math.max(12, facts.range.min)}`,
+            payload: { weight: decWeight, reps: Math.max(12, facts.range.min) }
+          }]
+        };
+      } else {
+        result = {
+          action: "maintain",
+          title: `🔥 Myo-Reps a ${formatDec(facts.topWeight)} kg (pause 15–20s)`,
+          reason: `Serie 1 di attivazione verso ${activationTarget} rip., poi 3–4 mini-serie da 3–5 rip. con 15–20s di pausa.`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: activationTarget,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Imposta ${formatDec(facts.topWeight)} kg`,
+            payload: { weight: facts.topWeight, reps: activationTarget }
+          }]
+        };
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // METODO 6 (DEFAULT CLASSICO): DOPPIA PROGRESSIONE (DP)
+    // ------------------------------------------------------------------
+    if (!result) {
+      if (facts.belowMinOnMajority || (facts.isForza && facts.belowMinCount > 0 && facts.isZeroRir)) {
+        if (facts.consecutiveBelowMin <= 1 && facts.hadGoodPreviousSession && facts.minRepsDone >= facts.range.min - 2) {
+          reasoning.push({
+            icon: "🌤️",
+            label: "Protezione giornata storta",
+            detail: "Solo 1 seduta sotto il minimo dopo una seduta positiva: nessun taglio immediato del carico."
+          });
+          result = {
+            action: "maintain",
+            title: `🎯 Giornata no: mantieni ${formatDec(facts.topWeight)} kg`,
+            reason: `1 sola seduta sotto il range (${facts.minRepsDone} < ${facts.range.min}): può essere fatica o sonno. Riprova lo stesso peso prima di calare.`,
+            suggestedWeight: facts.topWeight,
+            suggestedReps: facts.range.min,
+            suggestedSets: null,
+            actions: [{
+              type: "apply_uniform",
+              primary: true,
+              label: `Mantieni ${formatDec(facts.topWeight)} kg × ${facts.range.min}`,
+              payload: { weight: facts.topWeight, reps: facts.range.min }
+            }]
+          };
+        } else {
+          result = {
+            action: "decrease",
+            title: `📉 Riduci a ${formatDec(decWeight)} kg (−${formatDec(facts.adviceStep)} kg)`,
+            reason: `Ripetizioni sotto il target (${facts.minRepsDone} < ${facts.range.min}): scendi a ${formatDec(decWeight)} kg per rientrare nel range ${facts.range.min}–${facts.range.max} con tecnica pulita.`,
+            suggestedWeight: decWeight,
+            suggestedReps: facts.range.min,
+            suggestedSets: null,
+            actions: [{
+              type: "apply_uniform",
+              primary: true,
+              label: `Applica ${formatDec(decWeight)} kg × ${facts.range.min}`,
+              payload: { weight: decWeight, reps: facts.range.min }
+            }]
+          };
+        }
+      } else if (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2 || (facts.isEasyRir && facts.avgReps >= facts.range.min && !facts.isForza)) {
+        const cons = shouldConsolidateBeforeJump(facts);
+        reasoning.push({
+          icon: cons.consolidate ? "🛡️" : "✅",
+          label: cons.consolidate ? "Consolidamento consigliato" : "Pronto all'aumento",
+          detail: cons.why
+        });
+
+        if (cons.consolidate) {
+          const bridgeSets = buildDdpBridgeSets(facts, incWeight);
+          result = {
+            action: "consolidate",
+            title: `🛡️ Consolida ${formatDec(facts.topWeight)} kg × ${facts.range.max} (1 seduta)`,
+            reason: cons.why,
+            suggestedWeight: facts.topWeight,
+            suggestedReps: facts.range.max,
+            suggestedSets: null,
+            actions: [
+              {
+                type: "apply_uniform",
+                primary: true,
+                label: `Consolida ${formatDec(facts.topWeight)} kg × ${facts.range.max}`,
+                payload: { weight: facts.topWeight, reps: facts.range.max }
+              },
+              {
+                type: "apply_sets",
+                primary: false,
+                label: `Prova ${formatDec(incWeight)} kg solo su Serie 1`,
+                payload: { sets: bridgeSets }
+              }
+            ]
+          };
+        } else {
+          result = {
+            action: "increase",
+            title: `📈 Aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
+            reason: facts.consecutiveTopHits >= 2
+              ? `Target ${facts.range.max} rip. confermato per ${facts.consecutiveTopHits} sedute (2-for-2): sali a ${formatDec(incWeight)} kg ripartendo da ${facts.range.min} rip.`
+              : `Tutte le serie chiuse al target (${facts.range.max}+ rip.): pronto a salire a ${formatDec(incWeight)} kg × ${facts.range.min}.`,
+            suggestedWeight: incWeight,
+            suggestedReps: facts.range.min,
+            suggestedSets: null,
+            actions: [{
+              type: "apply_uniform",
+              primary: true,
+              label: `Applica ${formatDec(incWeight)} kg × ${facts.range.min}`,
+              payload: { weight: incWeight, reps: facts.range.min }
+            }]
+          };
+        }
+      } else {
+        const nextR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps) + 1));
+        result = {
+          action: "maintain",
+          title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg`,
+          reason: `Aggiungi +1 rip. verso ${facts.range.max} su tutte le serie prima di aumentare il carico.`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: nextR,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Imposta ${formatDec(facts.topWeight)} kg × ${nextR}`,
+            payload: { weight: facts.topWeight, reps: nextR }
+          }]
+        };
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // DIAGNOSTICA AGGIUNTIVA + AZIONI 1-CLICK SECONDARIE
+    // ------------------------------------------------------------------
+    const tips = [];
+    const actions = Array.isArray(result.actions) ? result.actions.slice() : [];
+
+    // 1. Aumento automatico numero di serie (3 -> 4)
+    if (setProg) {
+      tips.push(`➕ Volume: ${setProg.reason}`);
+      reasoning.push({ icon: "➕", label: `Aumento serie (${facts.plannedSets}→${setProg.nextSets})`, detail: setProg.reason });
+      actions.push({
+        type: "add_set",
+        primary: false,
+        label: `➕ Passa a ${setProg.nextSets} serie`,
+        payload: { nextSets: setProg.nextSets, weight: setProg.weight, reps: setProg.reps }
+      });
+    }
+
+    // 2. Diagnosi Drop-off e Recupero (Singer 2024 / Grgic 2018)
+    if (facts.suggestedRestSec && facts.suggestedRestSec !== facts.currentRestSec) {
+      const restMsg = facts.restIssue === "dropoff_short_rest"
+        ? `Calo ripetizioni del ${facts.repDropOffPct}% tra Serie 1 e ultima (soglia ${facts.dropThreshold}%): allunga il recupero a ${formatRestShort(facts.suggestedRestSec)} per proteggere il volume.`
+        : `Recupero attuale (${formatRestShort(facts.currentRestSec)}) breve per ${facts.categoryLabel} su questo esercizio: ottimale ${formatRestShort(facts.suggestedRestSec)}.`;
+      tips.push(`⏱️ ${restMsg}`);
+      reasoning.push({ icon: "⏱️", label: "Analisi recupero", detail: restMsg });
+      actions.push({
+        type: "adjust_rest",
+        primary: false,
+        label: `⏱️ Recupero → ${formatRestShort(facts.suggestedRestSec)}`,
+        payload: { restSec: facts.suggestedRestSec }
+      });
+    } else if (facts.highDropOff) {
+      const dropMsg = `Calo del ${facts.repDropOffPct}% tra Serie 1 e ultima: prova a lasciare 1 rip. di buffer sulla Serie 1 oppure passa a Top-Set + Back-Off.`;
+      tips.push(`⚡ ${dropMsg}`);
+      reasoning.push({ icon: "⚡", label: "Drop-off elevato", detail: dropMsg });
+    }
+
+    // 3. Stallo multi-seduta (3+ sedute piatte) -> suggerisci cambio metodo 1-Click
+    if (facts.stagnationSessions >= 3 && !deload) {
+      const altMethod = facts.isForza
+        ? (facts.methodId === "top_backoff" ? "wave" : "top_backoff")
+        : (facts.methodId === "dynamic_double" ? "rep_goal" : "dynamic_double");
+      const altMeta = S.TRAINING_METHODS[altMethod];
+      const stallMsg = `Stallo da ${facts.stagnationSessions} sedute sullo stesso carico: prova a cambiare stimolo con ${altMeta.label}.`;
+      tips.push(`🔀 ${stallMsg}`);
+      reasoning.push({ icon: "🔀", label: "Uscita da stallo", detail: stallMsg });
+      actions.push({
+        type: "switch_method",
+        primary: false,
+        label: `⚡ Prova ${altMeta.shortLabel}`,
+        payload: { methodId: altMethod }
+      });
+    }
+
+    return {
+      action: result.action,
+      methodId: facts.methodId,
+      methodLabel: facts.methodMeta.shortLabel,
+      methodFullLabel: facts.methodMeta.label,
+      categoryLabel: facts.categoryLabel,
+      title: result.title,
+      reason: result.reason,
+      diagnosticTip: tips.join(" · "),
+      suggestedWeight: result.suggestedWeight,
+      suggestedReps: result.suggestedReps,
+      suggestedSets: result.suggestedSets || null,
+      actions,
+      reasoning,
+      deload,
+      setProgression: setProg,
+      facts
+    };
+  }
+
+  global.GymCoach = {
+    parseRepsRange,
+    parseRirNumeric,
+    computeWeeklyMuscleVolume,
+    extractFacts,
+    evaluateDeload,
+    evaluateSetProgression,
+    evaluateExercise
+  };
+})(window);

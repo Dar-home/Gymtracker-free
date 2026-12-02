@@ -919,6 +919,182 @@
       color: var(--text-muted);
     }
 
+    .ex-advice-box.advice-consolidate,
+    .ex-live-advice.advice-consolidate {
+      background: rgba(192, 132, 252, 0.12);
+      border-color: rgba(192, 132, 252, 0.42);
+      color: #e9d5ff;
+    }
+
+    .ex-advice-box {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .ex-advice-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .ex-advice-method-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: inherit;
+      font-size: 0.67rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .ex-advice-tip {
+      margin-top: 5px;
+      padding-top: 5px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.16);
+      font-size: 0.72rem;
+      opacity: 0.94;
+      line-height: 1.35;
+    }
+
+    .ex-advice-actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 7px;
+      align-items: center;
+    }
+
+    .btn-coach-act {
+      min-height: 32px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .btn-coach-act:active { transform: scale(0.96); }
+    .btn-coach-act:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-coach-act.primary {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+    }
+    .advice-increase .btn-coach-act.primary {
+      background: rgba(34, 197, 94, 0.26);
+      border-color: rgba(34, 197, 94, 0.65);
+      color: #dcfce7;
+    }
+    .advice-decrease .btn-coach-act.primary {
+      background: rgba(245, 158, 11, 0.26);
+      border-color: rgba(245, 158, 11, 0.65);
+      color: #fef3c7;
+    }
+
+    .ex-reasoning-toggle {
+      margin-left: auto;
+      font-size: 0.7rem;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--text-muted);
+    }
+
+    .ex-reasoning-panel {
+      display: none;
+      margin-top: 7px;
+      padding: 8px;
+      border-radius: 8px;
+      background: rgba(10, 14, 22, 0.72);
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+      color: var(--text-muted);
+    }
+    .ex-reasoning-panel.open { display: block; }
+    .ex-reasoning-item {
+      padding: 3px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      line-height: 1.35;
+    }
+    .ex-reasoning-item:last-child { border-bottom: none; }
+    .ex-reasoning-item strong { color: var(--text); }
+
+    .badge-step.editable {
+      cursor: pointer;
+    }
+    .badge-step.editable:active { transform: scale(0.95); }
+
+    .ex-temp-swap-banner {
+      margin-top: 6px;
+      margin-bottom: 8px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: rgba(245, 158, 11, 0.13);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+      font-size: 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .vol-landmark-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.65rem;
+      font-weight: 800;
+      margin-left: 6px;
+    }
+    .vol-landmark-badge.is-mev { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.42); }
+    .vol-landmark-badge.is-mav { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.42); }
+    .vol-landmark-badge.is-mrv { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+
+    .method-guide-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 8px;
+      font-size: 0.8rem;
+      line-height: 1.4;
+    }
+
+    .step-presets-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    body.hide-rir .rir-col {
+      display: none !important;
+    }
+    body.hide-rir .sets-col-header,
+    body.hide-rir .set-main-grid {
+      grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, 1fr) 44px;
+    }
+    body.hide-rir .ss-grid-nochk {
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    }
+    body.hide-rir .ss-grid-chk {
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr) 44px;
+    }
+
     .ex-advice-main {
       min-width: 0;
       flex: 1;
@@ -2483,13 +2659,39 @@
           </div>
           <div class="toggle-row">
             <div>
-              <div style="font-weight:700; font-size:0.9rem;">Usa RIR nei consigli progressione</div>
-              <div style="font-size:0.78rem; color:var(--text-muted);">Se attivo, valuta anche il RIR dell'ultima seduta oltre a peso e ripetizioni</div>
+              <div style="font-weight:700; font-size:0.9rem;">Mostra e usa RIR (opzionale)</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Se spento, nasconde la colonna RIR in Allena e basa i consigli solo su carichi, ripetizioni, calo tra serie e storico</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="prefUseRirInAdvice" />
               <span class="slider"></span>
             </label>
+          </div>
+          <div class="toggle-row">
+            <div>
+              <div style="font-weight:700; font-size:0.9rem;">Metodo progressione predefinito</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Usato dal motore GymCoach (personalizzabile anche per singolo esercizio)</div>
+            </div>
+            <select id="prefProgressionMethod" class="select-field" style="width:155px; min-height:38px; padding:6px 8px; font-size:0.8rem;">
+              <option value="auto">Auto (Consigliato)</option>
+              <option value="double">Doppia Progr.</option>
+              <option value="dynamic_double">DDP (per serie)</option>
+              <option value="top_backoff">Top + Back-Off</option>
+              <option value="rep_goal">Rep-Goal</option>
+              <option value="wave">Wave 3 Onde</option>
+              <option value="myo_reps">Myo-Reps</option>
+            </select>
+          </div>
+          <div class="toggle-row">
+            <div>
+              <div style="font-weight:700; font-size:0.9rem;">Stile consolidamento carichi</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Stabilizza prima di salti &gt;10% o chiusure al limite (regola 2-for-2)</div>
+            </div>
+            <select id="prefConsolidationMode" class="select-field" style="width:155px; min-height:38px; padding:6px 8px; font-size:0.8rem;">
+              <option value="balanced">Bilanciato</option>
+              <option value="conservative">Conservativo</option>
+              <option value="direct">Diretto</option>
+            </select>
           </div>
           <div class="toggle-row">
             <div>
@@ -2514,13 +2716,16 @@
           <div class="toggle-row">
             <div>
               <div style="font-weight:700; font-size:0.9rem;">Arrotondamento carico suggerito</div>
-              <div style="font-size:0.78rem; color:var(--text-muted);">Arrotondamento del carico suggerito nel selettore stimolo e nelle schede generate</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Arrotondamento base su carichi leggeri (&lt;30 kg) senza step personalizzato</div>
             </div>
             <select id="prefWeightStep" class="select-field" style="width:105px; min-height:38px; padding:6px 8px; font-size:0.85rem;">
               <option value="2.5">2,5 kg</option>
               <option value="1.25">1,25 kg</option>
             </select>
           </div>
+          <button id="btnOpenMethodsGuide" class="btn btn-secondary btn-sm btn-block" type="button" style="margin-top:10px;">
+            📘 Guida Metodi di Allenamento, Consolidamento &amp; Recuperi
+          </button>
         </div>
 
         <div class="card">
@@ -2530,6 +2735,7 @@
             <label for="prefTrainingGoal" class="form-label">Obiettivo allenamento</label>
             <select id="prefTrainingGoal" class="select-field">
               <option value="Misto">50% Forza / 50% Ipertrofia (Misto)</option>
+              <option value="Powerbuilding">Powerbuilding (Top-Set Forza + Back-Off / DDP)</option>
               <option value="Forza">Solo Forza (4–6 rip., recuperi lunghi)</option>
               <option value="Ipertrofia">Solo Ipertrofia (8–15 rip., più volume)</option>
             </select>
@@ -2673,6 +2879,7 @@
 
   <script defer src="js/storage.js"></script>
   <script defer src="js/timers.js"></script>
+  <script defer src="js/coach.js"></script>
   <script defer src="js/app.js"></script>
 </body>
 </html>
