@@ -15,6 +15,9 @@
   let nativePermRequestedOnce = false;
   let nativeActionListenerBound = false;
   let lastNativeActionAtMs = 0;
+  let nativeCountdownConfirmed = false;
+  let nativeExpiredHandled = false;
+  let nativeFallbackTriggered = false;
   let tickerId = null;
   let alarmLoopId = null;
   let lifecycleBound = false;
@@ -39,16 +42,22 @@
     ctx.saveState = options.saveState;
     ctx.onTick = options.onTick;
 
-    // Riprende eventuale allarme attivo dopo reload
+    // Riprende eventuale allarme attivo dopo reload (solo se recente e non gestito dal plugin nativo)
     const st = ctx.getState && ctx.getState();
+    const nativePlugin = getNativeRestTimerPlugin();
     if (st && st.activeSession && st.activeSession.restTimer && st.activeSession.restTimer.active) {
       const rt = st.activeSession.restTimer;
+      const elapsedSinceAlarm = rt.alarmStartedAtMs > 0 ? (Date.now() - rt.alarmStartedAtMs) : MAX_ALARM_MS + 1;
       if (rt.endTimeMs <= Date.now() && rt.isAlarming) {
-        startAlarmLoop();
+        if (elapsedSinceAlarm >= MAX_ALARM_MS) {
+          rt.isAlarming = false;
+          persist();
+        } else if (!nativePlugin) {
+          startAlarmLoop();
+        }
       }
     }
 
-    const nativePlugin = getNativeRestTimerPlugin();
     if (nativePlugin && !nativeActionListenerBound && typeof nativePlugin.addListener === "function") {
       nativeActionListenerBound = true;
       try {
@@ -252,6 +261,9 @@
 
   async function syncNativeCountdownStart(endTimeMs, exerciseName) {
     const prefs = getPrefs();
+    nativeCountdownConfirmed = false;
+    nativeExpiredHandled = false;
+    nativeFallbackTriggered = false;
     if (!prefs.notifications && !prefs.sound) return false;
     const nativePlugin = getNativeRestTimerPlugin();
     if (!nativePlugin || typeof nativePlugin.startCountdown !== "function") return false;
@@ -260,18 +272,47 @@
         nativePermRequestedOnce = true;
         await ensureNativeNotificationReady();
       }
-      await nativePlugin.startCountdown({
-        endTimeMs: Number(endTimeMs) || 0,
+      const targetEndMs = Math.round(Number(endTimeMs) || 0);
+      const remainingMs = Math.max(0, targetEndMs - Date.now());
+      const res = await nativePlugin.startCountdown({
+        endTimeMs: targetEndMs,
+        remainingMs,
         exerciseName: String(exerciseName || ""),
         soundEnabled: Boolean(prefs.sound)
       });
-      return true;
+      const confirmed = Boolean(res && res.started === true);
+      nativeCountdownConfirmed = confirmed;
+      return confirmed;
     } catch {
+      nativeCountdownConfirmed = false;
       return false;
     }
   }
 
+  async function testAlarmSound() {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (nativePlugin && typeof nativePlugin.testSound === "function") {
+      try {
+        await nativePlugin.testSound();
+        return "native";
+      } catch { /* fallback WebAudio */ }
+    }
+    unlockAudio();
+    playBeepPattern();
+    return "web";
+  }
+
+  function syncActiveRestSoundPref() {
+    const session = getActiveSession();
+    const rt = session && session.restTimer ? session.restTimer : null;
+    if (!rt || !rt.active || rt.endTimeMs <= Date.now() + 500) return;
+    scheduleRestNotification(rt.endTimeMs, rt.exerciseName);
+  }
+
   async function syncNativeCountdownCancel() {
+    nativeCountdownConfirmed = false;
+    nativeExpiredHandled = false;
+    nativeFallbackTriggered = false;
     const nativePlugin = getNativeRestTimerPlugin();
     if (!nativePlugin || typeof nativePlugin.cancelCountdown !== "function") return;
     try {
@@ -298,11 +339,15 @@
     const rt = session.restTimer;
 
     if (data.action === "stop" || data.action === "alarm_ended") {
+      nativeCountdownConfirmed = false;
+      nativeExpiredHandled = true;
       finishRestManually(true);
       return;
     }
 
     if (data.action === "expired") {
+      nativeExpiredHandled = true;
+      nativeFallbackTriggered = false;
       if (data.alarmActive === true) {
         stopAlarmLoop();
         rt.active = true;
@@ -320,6 +365,9 @@
     if (data.action === "adjust") {
       const nextEndMs = Number(data.endTimeMs) || 0;
       if (nextEndMs > Date.now()) {
+        nativeCountdownConfirmed = true;
+        nativeExpiredHandled = false;
+        nativeFallbackTriggered = false;
         rt.active = true;
         rt.endTimeMs = nextEndMs;
         rt.totalSec = Math.max(5, Math.ceil((nextEndMs - Date.now()) / 1000));
@@ -632,8 +680,8 @@
       if (remMs <= 0 && !rt.isAlarming && !rt.alarmStartedAtMs) {
         lastCountdownBeepSec = 0;
         rt.alarmStartedAtMs = Date.now();
-        if (hasNative) {
-          // Su APK nativo l'allarme è gestito dal ForegroundService + RestAlarmPlayer
+        if (hasNative && nativeCountdownConfirmed) {
+          // Su APK nativo confermato, l'allarme è gestito dal ForegroundService + RestAlarmPlayer
           rt.isAlarming = Boolean(getPrefs().sound);
           persist();
         } else {
@@ -642,6 +690,20 @@
           startAlarmLoop();
           showBrowserEndNotification(rt.exerciseName);
         }
+      } else if (
+        hasNative &&
+        nativeCountdownConfirmed &&
+        !nativeExpiredHandled &&
+        !nativeFallbackTriggered &&
+        rt.isAlarming &&
+        rt.alarmStartedAtMs > 0 &&
+        Date.now() - rt.alarmStartedAtMs >= 1500 &&
+        Boolean(getPrefs().sound) &&
+        (!global.document || global.document.visibilityState === "visible")
+      ) {
+        // Rete di sicurezza in foreground: se l'evento nativo tarda >1.5s, suona comunque via WebAudio
+        nativeFallbackTriggered = true;
+        startAlarmLoop();
       } else if (hasNative && rt.isAlarming && rt.alarmStartedAtMs > 0 && Date.now() - rt.alarmStartedAtMs >= 32000) {
         rt.isAlarming = false;
         persist();
@@ -655,6 +717,8 @@
     syncWakeLock,
     unlockAudio,
     playBeepPattern,
+    testAlarmSound,
+    syncActiveRestSoundPref,
     getCapacitorLocalNotifications,
     ensureNativeNotificationReady,
     cancelRestNotification,

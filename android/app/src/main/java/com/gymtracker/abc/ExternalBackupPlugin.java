@@ -313,27 +313,26 @@ public class ExternalBackupPlugin extends Plugin {
             Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
             String relPath = Environment.DIRECTORY_DOWNLOADS + "/GymTracker/";
 
-            Uri existingUri = null;
             String[] proj = { MediaStore.Downloads._ID };
             String sel = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?";
-            try (Cursor c = cr.query(collection, proj, sel, new String[] { filename, relPath }, null)) {
-                if (c != null && c.moveToFirst()) {
-                    long id = c.getLong(0);
-                    existingUri = ContentUris.withAppendedId(collection, id);
+            String sortOrder = MediaStore.Downloads._ID + " DESC";
+            try (Cursor c = cr.query(collection, proj, sel, new String[] { filename, relPath }, sortOrder)) {
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        long id = c.getLong(0);
+                        Uri candidateUri = ContentUris.withAppendedId(collection, id);
+                        try (OutputStream os = cr.openOutputStream(candidateUri, "wt")) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                                return "Download/GymTracker/" + filename;
+                            }
+                        } catch (Throwable ignored) {
+                            // Record orfano di una vecchia installazione: prova il record successivo o creane uno nuovo
+                        }
+                    }
                 }
             } catch (Throwable ignored) {}
-
-            if (existingUri != null) {
-                try (OutputStream os = cr.openOutputStream(existingUri, "wt")) {
-                    if (os != null) {
-                        os.write(bytes);
-                        os.flush();
-                        return "Download/GymTracker/" + filename;
-                    }
-                } catch (Throwable ignored) {
-                    // Se un vecchio file orfano apparteneva a un'installazione precedente (uninstall/reinstall), creiamo nuovo record
-                }
-            }
 
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
@@ -345,15 +344,22 @@ public class ExternalBackupPlugin extends Plugin {
             if (itemUri == null) {
                 throw new IllegalStateException("MediaStore insert ha restituito null");
             }
-            try (OutputStream os = cr.openOutputStream(itemUri, "wt")) {
-                if (os == null) throw new IllegalStateException("OutputStream nullo");
-                os.write(bytes);
-                os.flush();
+            try {
+                try (OutputStream os = cr.openOutputStream(itemUri, "wt")) {
+                    if (os == null) throw new IllegalStateException("OutputStream nullo");
+                    os.write(bytes);
+                    os.flush();
+                }
+                ContentValues doneValues = new ContentValues();
+                doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(itemUri, doneValues, null, null);
+                return "Download/GymTracker/" + filename;
+            } catch (Exception writeErr) {
+                try {
+                    cr.delete(itemUri, null, null);
+                } catch (Throwable ignoredDel) {}
+                throw writeErr;
             }
-            ContentValues doneValues = new ContentValues();
-            doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
-            cr.update(itemUri, doneValues, null, null);
-            return "Download/GymTracker/" + filename;
         } else {
             File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
             File dir = new File(downloads, "GymTracker");

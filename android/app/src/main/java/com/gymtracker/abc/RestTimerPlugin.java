@@ -2,6 +2,7 @@ package com.gymtracker.abc;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -20,15 +21,40 @@ public class RestTimerPlugin extends Plugin {
         instanceRef = new WeakReference<>(this);
     }
 
+    private static long extractLong(PluginCall call, String key) {
+        if (call == null || call.getData() == null) return 0L;
+        Object raw = call.getData().opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return (long) Double.parseDouble(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        return 0L;
+    }
+
     @PluginMethod
     public void startCountdown(PluginCall call) {
-        Double endDouble = call.getDouble("endTimeMs", 0.0);
-        long endTimeMs = endDouble != null ? endDouble.longValue() : 0L;
+        long now = System.currentTimeMillis();
+        long endTimeMs = extractLong(call, "endTimeMs");
+        if (endTimeMs <= 0L) {
+            long remainingMs = extractLong(call, "remainingMs");
+            if (remainingMs > 0L) {
+                endTimeMs = now + remainingMs;
+            }
+        }
         String exerciseName = call.getString("exerciseName", "");
         Boolean soundOpt = call.getBoolean("soundEnabled", true);
         boolean soundEnabled = soundOpt == null || soundOpt;
+        boolean notificationsEnabled = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
 
-        if (endTimeMs > System.currentTimeMillis()) {
+        JSObject ret = new JSObject();
+        ret.put("notificationsEnabled", notificationsEnabled);
+        if (endTimeMs > now) {
             RestTimerNotificationHelper.startCountdownService(
                 getContext(),
                 endTimeMs,
@@ -36,10 +62,14 @@ public class RestTimerPlugin extends Plugin {
                 soundEnabled,
                 true
             );
+            ret.put("started", true);
+            ret.put("endTimeMs", endTimeMs);
         } else {
             RestTimerNotificationHelper.cancelCountdown(getContext(), true);
+            ret.put("started", false);
+            ret.put("endTimeMs", 0L);
         }
-        call.resolve();
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -55,6 +85,14 @@ public class RestTimerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void testSound(PluginCall call) {
+        RestAlarmPlayer.startLoop(getContext(), true, 1200L, null);
+        JSObject ret = new JSObject();
+        ret.put("played", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void getPendingState(PluginCall call) {
         SharedPreferences prefs = getContext().getSharedPreferences(
             RestTimerNotificationHelper.PREFS_NAME,
@@ -67,6 +105,7 @@ public class RestTimerPlugin extends Plugin {
         ret.put("active", prefs.getBoolean(RestTimerNotificationHelper.KEY_ACTIVE, false));
         ret.put("exerciseName", prefs.getString(RestTimerNotificationHelper.KEY_EXERCISE_NAME, ""));
         ret.put("alarmActive", RestAlarmPlayer.isPlaying());
+        ret.put("notificationsEnabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
         call.resolve(ret);
     }
 

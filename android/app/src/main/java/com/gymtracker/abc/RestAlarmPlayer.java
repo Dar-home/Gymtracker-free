@@ -148,6 +148,8 @@ public final class RestAlarmPlayer {
                 if (alarmVol > 0) return AudioAttributes.USAGE_ALARM;
                 int musicVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                 if (musicVol > 0) return AudioAttributes.USAGE_MEDIA;
+                int ringVol = am.getStreamVolume(AudioManager.STREAM_RING);
+                if (ringVol > 0) return AudioAttributes.USAGE_NOTIFICATION_RINGTONE;
             }
         } catch (Throwable ignored) {}
         return AudioAttributes.USAGE_ALARM;
@@ -290,8 +292,14 @@ public final class RestAlarmPlayer {
                 activeTrack = track;
             }
 
-            track.write(pcm, 0, pcm.length);
+            int written = track.write(pcm, 0, pcm.length);
+            if (written <= 0) {
+                return false;
+            }
             track.play();
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                return false;
+            }
 
             long waitMs = Math.round((pcm.length * 1000.0) / SAMPLE_RATE) + 40L;
             long endWait = System.currentTimeMillis() + waitMs;
@@ -326,6 +334,17 @@ public final class RestAlarmPlayer {
 
     private static void playFallbackRingtone(Context ctx) {
         try {
+            Ringtone prevRing;
+            synchronized (LOCK) {
+                prevRing = activeRingtone;
+                activeRingtone = null;
+            }
+            if (prevRing != null) {
+                try {
+                    if (prevRing.isPlaying()) prevRing.stop();
+                } catch (Throwable ignored) {}
+            }
+
             Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (uri == null) {
                 uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -340,6 +359,7 @@ public final class RestAlarmPlayer {
                     .build()
             );
             synchronized (LOCK) {
+                if (!playing) return;
                 activeRingtone = r;
             }
             r.play();

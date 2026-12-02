@@ -7,7 +7,7 @@
   const S = global.GymStorage;
   const T = global.GymTimers;
   const C = global.GymCoach;
-  const APP_BUILD = "2026-12-02.3";
+  const APP_BUILD = "2026-12-02.5";
 
   let state = null;
   let currentTab = "train";
@@ -45,8 +45,9 @@
   }
 
   function formatDec(num) {
-    const n = Math.round(S.parseNum(num) * 10) / 10;
-    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ",");
+    const n = Math.round(S.parseNum(num) * 100) / 100;
+    if (Number.isInteger(n)) return String(n);
+    return String(n).replace(".", ",");
   }
 
   function weightInputValue(value) {
@@ -168,9 +169,10 @@
   function persist(skipExternalSync) {
     if (!S.saveState(state)) {
       showToast("Impossibile salvare in memoria locale", "danger");
-    } else if (!skipExternalSync) {
-      scheduleExternalAutoSync();
+      return false;
     }
+    if (!skipExternalSync) scheduleExternalAutoSync();
+    return true;
   }
 
   function syncRirVisibility() {
@@ -183,10 +185,11 @@
     const swap = draft && draft.tempSwaps && draft.tempSwaps[ex.id];
     if (!swap) return ex;
     return Object.assign({}, ex, {
-      catalogId: swap.catalogId != null ? swap.catalogId : ex.catalogId,
+      catalogId: "catalogId" in swap ? swap.catalogId : ex.catalogId,
       name: swap.name || ex.name,
       muscleGroup: swap.muscleGroup || ex.muscleGroup,
       restSec: swap.restSec != null ? swap.restSec : ex.restSec,
+      progressionMethod: swap.progressionMethod || ex.progressionMethod,
       weightStep: swap.weightStep !== undefined ? swap.weightStep : ex.weightStep,
       defaultWeight: swap.defaultWeight != null ? swap.defaultWeight : ex.defaultWeight,
       _isTempSwap: true,
@@ -247,6 +250,12 @@
     if (n < 1024) return `${Math.round(n)} B`;
     if (n < 1048576) return `${(n / 1024).toFixed(1).replace(".", ",")} KB`;
     return `${(n / 1048576).toFixed(1).replace(".", ",")} MB`;
+  }
+
+  function fileDateStamp() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
   function ensureValidRoutineIds() {
@@ -672,7 +681,7 @@
     bar.classList.toggle("finished", snap.finished);
     bar.classList.toggle("alarming", snap.isAlarming);
 
-    // Dopo la fine del recupero la barra resta visibile per qualche secondo (5s) poi sparisce automaticamente.
+    // Dopo la fine del recupero la barra resta visibile 3 secondi (come il toast), poi sparisce.
     // Durante l'allarme non si chiude; se l'utente aggiunge tempo (+15s/+30s) il timer viene annullato.
     if (snap.finished && !snap.isAlarming) {
       if (!restAutoCloseTimerId) {
@@ -680,7 +689,7 @@
           restAutoCloseTimerId = null;
           T.closeRestTimer();
           updateTimersUI();
-        }, 5000);
+        }, 3000);
       }
     } else {
       clearRestAutoCloseTimer();
@@ -878,9 +887,11 @@
 
     if (actionObj.type === "add_set") {
       if (!Array.isArray(arr)) return false;
-      const targetCount = Math.min(8, Math.max(arr.length + 1, parseInt(payload.nextSets, 10) || (arr.length + 1)));
-      const fallbackW = payload.weight != null ? weightInputValue(payload.weight) : (arr[arr.length - 1] ? arr[arr.length - 1].weight : "");
-      const fallbackR = payload.reps != null ? String(payload.reps) : (arr[arr.length - 1] ? arr[arr.length - 1].reps : "10");
+      const workingCount = arr.filter(s => !s.warmup).length;
+      const targetCount = Math.min(8, Math.max(workingCount + 1, parseInt(payload.nextSets, 10) || (workingCount + 1)));
+      const lastWorking = arr.slice().reverse().find(s => !s.warmup) || arr[arr.length - 1];
+      const fallbackW = payload.weight != null ? weightInputValue(payload.weight) : (lastWorking ? lastWorking.weight : "");
+      const fallbackR = payload.reps != null ? String(payload.reps) : (lastWorking ? lastWorking.reps : "10");
       while (arr.filter(s => !s.warmup).length < targetCount) {
         arr.push({ weight: fallbackW, reps: fallbackR, rir: "-", done: false });
       }
@@ -894,9 +905,16 @@
     }
 
     if (actionObj.type === "switch_method" && payload.methodId && S.TRAINING_METHODS[payload.methodId]) {
-      rawEx.progressionMethod = payload.methodId;
-      if (payload.methodId === "myo_reps") {
-        rawEx.restSec = 20;
+      if (draft.tempSwaps && draft.tempSwaps[exId]) {
+        draft.tempSwaps[exId].progressionMethod = payload.methodId;
+        if (payload.methodId === "myo_reps") {
+          draft.tempSwaps[exId].restSec = 20;
+        }
+      } else {
+        rawEx.progressionMethod = payload.methodId;
+        if (payload.methodId === "myo_reps") {
+          rawEx.restSec = 20;
+        }
       }
       persist();
       renderTrainView();
@@ -981,6 +999,30 @@
       });
     });
     inp.addEventListener("input", syncActive);
+  }
+
+  function restoreTempSwapExercise(draft, rawEx) {
+    if (!draft || !rawEx || !draft.tempSwaps || !draft.tempSwaps[rawEx.id]) return false;
+    delete draft.tempSwaps[rawEx.id];
+    const lastInfo = getLastExerciseSummary(rawEx);
+    const fallbackReps = S.extractTargetRepsDefault(rawEx.repsTarget);
+    const arr = Array.isArray(draft.exercises[rawEx.id]) ? draft.exercises[rawEx.id] : [];
+    let workIdx = 0;
+    arr.forEach(s => {
+      if (s.warmup) return;
+      if (!s.done) {
+        const prev = lastInfo && (lastInfo.sets[workIdx] || lastInfo.sets[lastInfo.sets.length - 1]);
+        if (prev && prev.weight > 0) {
+          s.weight = weightInputValue(prev.weight);
+          s.reps = String(prev.reps);
+        } else {
+          s.weight = rawEx.defaultWeight > 0 ? weightInputValue(rawEx.defaultWeight) : "";
+          s.reps = String(fallbackReps);
+        }
+      }
+      workIdx++;
+    });
+    return true;
   }
 
   function openTempSwapExerciseModal(routine, draft, rawEx) {
@@ -1074,7 +1116,7 @@
               label: `Ripristina ${rawEx.name}`,
               className: "btn-danger",
               onClick: () => {
-                if (draft.tempSwaps) delete draft.tempSwaps[rawEx.id];
+                restoreTempSwapExercise(draft, rawEx);
                 persist();
                 renderTrainView();
                 showToast(`Ripristinato ${rawEx.name}`);
@@ -1184,15 +1226,18 @@
     const messages = [];
     exIds.forEach(exId => {
       draft.locked[exId] = true;
-      const ex = routine.exercises.find(e => e.id === exId);
-      if (!ex) return;
+      const rawEx = routine.exercises.find(e => e.id === exId);
+      if (!rawEx) return;
+      const effEx = getEffectiveExercise(rawEx, draft);
       const arr = Array.isArray(draft.exercises[exId]) ? draft.exercises[exId] : [];
       const doneWorking = arr.filter(s => s.done && !s.warmup);
       if (doneWorking.length > 0) {
-        const advice = computeProgressionAdvice(ex, { sets: doneWorking });
+        const advice = computeProgressionAdvice(effEx, { sets: doneWorking });
         if (advice && advice.suggestedWeight && advice.suggestedWeight > 0) {
-          draft.pendingDefaultWeight[exId] = advice.suggestedWeight;
-          messages.push(`${ex.name}: ${formatDec(advice.suggestedWeight)} kg × ${advice.suggestedReps || ""}`);
+          if (!effEx._isTempSwap) {
+            draft.pendingDefaultWeight[exId] = advice.suggestedWeight;
+          }
+          messages.push(`${effEx.name}: ${formatDec(advice.suggestedWeight)} kg × ${advice.suggestedReps || ""}`);
         }
       }
     });
@@ -1256,12 +1301,22 @@
     });
   }
 
-  function openEditRestModal(routine, exList, displayName) {
-    const primary = exList[0];
-    if (!primary) return;
+  function openEditRestModal(routine, exList, displayName, draft) {
+    const primaryRaw = exList[0];
+    if (!primaryRaw) return;
+    const primary = getEffectiveExercise(primaryRaw, draft);
     const currentSec = Math.max(10, parseInt(primary.restSec, 10) || 90);
-    const recSec = S.estimateRecommendedRestSec(primary, primary.focus || primary.stimulus, exList.length > 1);
+    const recSec = S.estimateRecommendedRestSec(primary, primary.focus || primary.stimulus, exList.length > 1, primary.progressionMethod);
     const presets = [45, 60, 75, 90, 120, 150, 180, 240];
+    const applyRestSec = sec => {
+      exList.forEach(ex => {
+        if (draft && draft.tempSwaps && draft.tempSwaps[ex.id]) {
+          draft.tempSwaps[ex.id].restSec = sec;
+        } else {
+          ex.restSec = sec;
+        }
+      });
+    };
 
     openModal({
       title: "⏱️ Regola Recupero",
@@ -1301,7 +1356,7 @@
           className: "btn-secondary",
           onClick: () => {
             const sec = Math.max(10, Math.round(S.parseNum(document.getElementById("mQuickRestSec").value)) || 90);
-            exList.forEach(ex => { ex.restSec = sec; });
+            applyRestSec(sec);
             persist();
             renderTrainView();
             showToast(`Recupero impostato a ${formatRestBadge(sec)}`, "success");
@@ -1312,7 +1367,7 @@
           className: "btn-primary",
           onClick: () => {
             const sec = Math.max(10, Math.round(S.parseNum(document.getElementById("mQuickRestSec").value)) || 90);
-            exList.forEach(ex => { ex.restSec = sec; });
+            applyRestSec(sec);
             persist();
             renderTrainView();
             T.startRestTimer(sec, displayName || primary.name);
@@ -1432,14 +1487,27 @@
             const refreshed = getLastExerciseSummary(ex);
             const newAdvice = computeProgressionAdvice(ex, refreshed);
             const applyToday = document.getElementById("mFixApplyToday") && document.getElementById("mFixApplyToday").checked;
-            if (newAdvice && newAdvice.suggestedWeight && newAdvice.suggestedWeight > 0) {
-              ex.defaultWeight = newAdvice.suggestedWeight;
+            if (newAdvice && ((newAdvice.suggestedWeight && newAdvice.suggestedWeight > 0) || (Array.isArray(newAdvice.suggestedSets) && newAdvice.suggestedSets.length > 0))) {
+              if (!ex._isTempSwap && newAdvice.suggestedWeight && newAdvice.suggestedWeight > 0) {
+                ex.defaultWeight = newAdvice.suggestedWeight;
+              }
               if (applyToday && draft && Array.isArray(draft.exercises[ex.id]) && !isExerciseLocked(draft, ex.id)) {
+                let workIdx = 0;
                 draft.exercises[ex.id].forEach(s => {
-                  if (!s.done && !s.warmup) {
-                    s.weight = weightInputValue(newAdvice.suggestedWeight);
-                    if (newAdvice.suggestedReps) s.reps = String(newAdvice.suggestedReps);
+                  if (s.warmup) return;
+                  if (!s.done) {
+                    const spec = Array.isArray(newAdvice.suggestedSets) && newAdvice.suggestedSets.length > 0
+                      ? (newAdvice.suggestedSets[workIdx] || newAdvice.suggestedSets[newAdvice.suggestedSets.length - 1])
+                      : null;
+                    if (spec) {
+                      if (spec.weight != null && spec.weight !== "") s.weight = weightInputValue(spec.weight);
+                      if (spec.reps != null && spec.reps !== "") s.reps = String(spec.reps);
+                    } else if (newAdvice.suggestedWeight && newAdvice.suggestedWeight > 0) {
+                      s.weight = weightInputValue(newAdvice.suggestedWeight);
+                      if (newAdvice.suggestedReps) s.reps = String(newAdvice.suggestedReps);
+                    }
                   }
+                  workIdx++;
                 });
               }
             }
@@ -2474,7 +2542,7 @@
             suppressClick = true;
             hapticTap(20);
             const exList = exIdsStr.split(",").map(id => routine.exercises.find(e => e.id === id)).filter(Boolean);
-            if (exList.length) openEditRestModal(routine, exList, btn.dataset.name);
+            if (exList.length) openEditRestModal(routine, exList, btn.dataset.name, draft);
           }, 450);
         });
         btn.addEventListener("pointermove", e => {
@@ -2503,7 +2571,7 @@
       btn.addEventListener("click", () => {
         const ids = (btn.dataset.exIds || "").split(",").filter(Boolean);
         const exList = ids.map(id => routine.exercises.find(e => e.id === id)).filter(Boolean);
-        if (exList.length) openEditRestModal(routine, exList, btn.dataset.name);
+        if (exList.length) openEditRestModal(routine, exList, btn.dataset.name, draft);
       });
     });
 
@@ -2520,8 +2588,8 @@
 
     listEl.querySelectorAll(".js-fix-last-ex").forEach(btn => {
       btn.addEventListener("click", () => {
-        const ex = routine.exercises.find(e => e.id === btn.dataset.exId);
-        if (ex) openFixLastExerciseModal(routine, draft, ex);
+        const rawEx = routine.exercises.find(e => e.id === btn.dataset.exId);
+        if (rawEx) openFixLastExerciseModal(routine, draft, getEffectiveExercise(rawEx, draft));
       });
     });
 
@@ -2592,11 +2660,11 @@
       const restoreSwapBtn = target.closest(".js-restore-swap-ex");
       if (restoreSwapBtn) {
         const exId = restoreSwapBtn.dataset.exId;
-        if (draft.tempSwaps && draft.tempSwaps[exId]) {
-          delete draft.tempSwaps[exId];
+        const rawEx = routine.exercises.find(e => e.id === exId);
+        if (rawEx && restoreTempSwapExercise(draft, rawEx)) {
           persist();
           renderTrainView();
-          showToast("Esercizio originale ripristinato");
+          showToast(`Ripristinato ${rawEx.name}`);
         }
       }
     };
@@ -2783,6 +2851,7 @@
       const dateISO = parseDatetimeLocalToISO(document.getElementById("mSaveDateTime").value, fallbackISO);
       if (draft.pendingDefaultWeight) {
         routine.exercises.forEach(ex => {
+          if (draft.tempSwaps && draft.tempSwaps[ex.id]) return;
           const pw = draft.pendingDefaultWeight[ex.id];
           if (pw && pw > 0) ex.defaultWeight = pw;
         });
@@ -3224,7 +3293,7 @@
     const sortedCat = state.catalog.slice().sort((a, b) => a.name.localeCompare(b.name, "it"));
     const initMuscle = existingEx ? existingEx.muscleGroup : "Altro";
     const initName = existingEx ? existingEx.name : "";
-    const initStep = S.getExerciseWeightStep(initMuscle, initName);
+    const initStep = existingEx ? S.getExerciseWeightStep(existingEx) : S.getExerciseWeightStep(initMuscle, initName);
 
     openModal({
       title: isEdit ? "Modifica Esercizio" : "Aggiungi Esercizio",
@@ -3370,6 +3439,7 @@
                 }
               }
 
+              const prevCustomStep = existingEx.weightStep != null ? existingEx.weightStep : null;
               Object.assign(existingEx, {
                 catalogId: nextCatalogId,
                 name,
@@ -3384,7 +3454,7 @@
                 restSec,
                 note
               });
-              if (customWeightStep !== null) {
+              if (customWeightStep !== null || prevCustomStep !== null) {
                 S.syncExerciseWeightStep(state, existingEx, customWeightStep);
               }
 
@@ -3485,14 +3555,18 @@
     const setsIn = document.getElementById("mExSets");
     const repsIn = document.getElementById("mExReps");
     const weightIn = document.getElementById("mExWeight");
+    const weightStepIn = document.getElementById("mExWeightStep");
     const restIn = document.getElementById("mExRest");
     const noteIn = document.getElementById("mExNote");
     const stepHint = document.getElementById("mExStepHint");
     const modalBody = document.getElementById("modalBody");
 
     function updateModalWeightStepUI() {
-      const nextStep = S.getExerciseWeightStep(muscleSel.value, nameIn.value);
-      if (stepHint) stepHint.textContent = `±${nextStep} kg`;
+      const customStepVal = weightStepIn ? S.parseNum(weightStepIn.value) : 0;
+      const nextStep = customStepVal > 0
+        ? Math.round(customStepVal * 100) / 100
+        : S.getExerciseWeightStep(muscleSel.value, nameIn.value);
+      if (stepHint) stepHint.textContent = `±${formatDec(nextStep)} kg`;
       const stepper = weightIn ? weightIn.closest(".weight-stepper") : null;
       if (stepper) {
         stepper.dataset.step = String(nextStep);
@@ -3500,11 +3574,11 @@
         const plusBtn = stepper.querySelector(".plus");
         if (minusBtn) {
           minusBtn.dataset.delta = `-${nextStep}`;
-          minusBtn.querySelector("small").textContent = String(nextStep);
+          minusBtn.querySelector("small").textContent = formatDec(nextStep);
         }
         if (plusBtn) {
           plusBtn.dataset.delta = String(nextStep);
-          plusBtn.querySelector("small").textContent = String(nextStep);
+          plusBtn.querySelector("small").textContent = formatDec(nextStep);
         }
       }
     }
@@ -3551,6 +3625,7 @@
 
     muscleSel.addEventListener("change", updateModalWeightStepUI);
     nameIn.addEventListener("input", updateModalWeightStepUI);
+    if (weightStepIn) weightStepIn.addEventListener("input", updateModalWeightStepUI);
 
     function populateDropdown(filterText) {
       const q = S.normalizeName(filterText);
@@ -3595,19 +3670,31 @@
     });
   }
 
-  function exportCatalogCsv() {
+  async function exportCatalogCsv() {
+    const csv = S.buildCatalogCsv(state.catalog);
+    const filename = `gymtracker-catalogo-${fileDateStamp()}.csv`;
+    const ext = getExternalBackupPlugin();
+    if (ext && typeof ext.saveToDownloads === "function") {
+      try {
+        const res = await ext.saveToDownloads({ filename, content: csv, mimeType: "text/csv" });
+        if (res && res.saved) {
+          showToast(`Catalogo esportato in ${res.path || "Download"} (${state.catalog.length} ${state.catalog.length === 1 ? "esercizio" : "esercizi"})`, "success");
+          return;
+        }
+      } catch { /* fallback download browser */ }
+    }
+
     try {
-      const csv = S.buildCatalogCsv(state.catalog);
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `gymtracker-catalogo-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast(`Catalogo esportato (${state.catalog.length} esercizi)`, "success");
+      showToast(`Catalogo esportato (${state.catalog.length} ${state.catalog.length === 1 ? "esercizio" : "esercizi"})`, "success");
     } catch (err) {
       console.error("Export catalogo fallito:", err);
       showToast("Export del catalogo non riuscito", "danger");
@@ -3644,7 +3731,7 @@
     });
 
     if (!newItems.length) {
-      showToast("Tutti gli esercizi del file sono già nel catalogo", "danger");
+      showToast("Tutti gli esercizi del file sono già nel catalogo", "info");
       return;
     }
 
@@ -3677,11 +3764,17 @@
           label: `Importa ${newItems.length}`,
           className: "btn-primary",
           onClick: () => {
+            const startLen = state.catalog.length;
             newItems.forEach(item => {
               state.catalog.push(Object.assign({ id: S.uid("cat") }, item));
             });
-            persist();
-            showToast(`${newItems.length} esercizi importati nel catalogo`, "success");
+            if (!persist()) {
+              state.catalog.length = startLen;
+              openCatalogManagerModal();
+              renderManageView();
+              return true;
+            }
+            showToast(newItems.length === 1 ? "1 esercizio importato nel catalogo" : `${newItems.length} esercizi importati nel catalogo`, "success");
             openCatalogManagerModal();
             renderManageView();
             return true;
@@ -3706,9 +3799,9 @@
           <button type="button" id="btnCatImport" class="btn btn-secondary btn-sm">⬆️ Importa esercizi</button>
         </div>
         <div style="font-size:0.72rem; color:var(--text-muted); margin:-4px 0 10px; line-height:1.4;">
-          CSV compatibile con Excel (salva come CSV, separatore “;”) · Import supporta CSV e JSON
+          Excel: salva come “CSV UTF-8” (separatore ; o ,) · Importa CSV, TSV o JSON
         </div>
-        <input type="file" id="catImportFile" accept=".csv,.txt,.json,text/csv,application/json" style="display:none;" />
+        <input type="file" id="catImportFile" accept=".csv,.tsv,.txt,.json,text/csv,text/tab-separated-values,application/json" style="display:none;" />
         <div id="catMgrList" class="catalog-mgr-list"></div>
       `,
       buttons: [{ label: "Chiudi", className: "btn-secondary" }]
@@ -3779,6 +3872,10 @@
     importInput.addEventListener("change", e => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        showToast("File troppo grande (massimo 5 MB)", "danger");
+        return;
+      }
       const reader = new FileReader();
       reader.onload = ev => processCatalogImport(ev.target.result, file.name);
       reader.onerror = () => {
@@ -4531,12 +4628,15 @@
                     ? computeProgressionAdvice(ex, lastInfo)
                     : null;
                   const useSug = Boolean(autoAdvice && autoAdvice.suggestedWeight && autoAdvice.suggestedWeight > 0);
-                  arr.forEach((sDraft, idx) => {
-                    const prev = lastInfo.sets[idx] || lastInfo.sets[lastInfo.sets.length - 1];
+                  let workIdx = 0;
+                  arr.forEach(sDraft => {
+                    if (sDraft.warmup) return;
+                    const prev = lastInfo.sets[workIdx] || lastInfo.sets[lastInfo.sets.length - 1];
                     const w = useSug ? autoAdvice.suggestedWeight : (prev ? prev.weight : sDraft.weight);
                     const reps = (useSug && autoAdvice.suggestedReps) ? autoAdvice.suggestedReps : (prev ? prev.reps : sDraft.reps);
                     sDraft.weight = w === 0 || w === "" ? "" : weightInputValue(w);
                     sDraft.reps = String(reps);
+                    workIdx++;
                   });
                 });
               });
@@ -5096,6 +5196,12 @@
     const proposed = S.buildGoalRoutinesTemplate(goal);
     proposed.forEach(r => {
       r.exercises.forEach(ex => {
+        const catMatch = (state.catalog || []).find(c =>
+          (ex.catalogId && c.id === ex.catalogId) || S.normalizeName(c.name) === S.normalizeName(ex.name)
+        );
+        if (catMatch && S.parseNum(catMatch.weightStep) > 0) {
+          ex.weightStep = Math.round(S.parseNum(catMatch.weightStep) * 100) / 100;
+        }
         const best1RM = getBestHistorical1RM(ex);
         if (best1RM > 0) {
           const isForza = ex.focus === "Forza" || ex.stimulus === "Forza";
@@ -5349,7 +5455,7 @@
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
           a.href = url;
-          a.download = `gymtracker-abc-recovery-${new Date().toISOString().slice(0, 10)}.json`;
+          a.download = `gymtracker-abc-recovery-${fileDateStamp()}.json`;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
@@ -5535,8 +5641,9 @@
       return;
     }
     const csvCell = val => {
-      const str = String(val == null ? "" : val).replace(/"/g, '""');
-      return `"${str}"`;
+      let str = String(val == null ? "" : val);
+      if (/^[=+\-@]/.test(str)) str = "'" + str;
+      return `"${str.replace(/"/g, '""')}"`;
     };
     const rows = ["Data;Scheda;Durata (min);Esercizio;Gruppo;Serie;Warmup;Carico (kg);Ripetizioni;RIR;1RM Stimato (kg)"];
     getSortedHistoryDesc().forEach(sess => {
@@ -5562,7 +5669,7 @@
       });
     });
 
-    const filename = `gymtracker-abc-storico-${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `gymtracker-abc-storico-${fileDateStamp()}.csv`;
     const csvContent = "\uFEFF" + rows.join("\r\n");
     const ext = getExternalBackupPlugin();
     if (ext && typeof ext.saveToDownloads === "function") {
@@ -5594,7 +5701,7 @@
 
   async function exportBackupFile() {
     const jsonStr = S.buildExportJsonString(state);
-    const filename = `gymtracker-abc-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const filename = `gymtracker-abc-backup-${fileDateStamp()}.json`;
     const ext = getExternalBackupPlugin();
     if (ext && typeof ext.saveToDownloads === "function") {
       try {
@@ -5714,7 +5821,11 @@
             label: "Importa Ora",
             className: "btn-primary",
             onClick: () => {
+              T.cancelRestNotification();
               state = migrated;
+              if (state.activeSession && state.activeSession.restTimer && state.activeSession.restTimer.active && state.activeSession.restTimer.endTimeMs <= Date.now()) {
+                state.activeSession.restTimer.isAlarming = false;
+              }
               ensureValidRoutineIds();
               syncRirVisibility();
               recoveryBannerDismissed = false;
@@ -5907,8 +6018,20 @@
     document.getElementById("prefSound").addEventListener("change", e => {
       state.prefs.sound = e.target.checked;
       persist();
-      if (e.target.checked) T.playBeepPattern();
+      if (T.syncActiveRestSoundPref) T.syncActiveRestSoundPref();
+      if (e.target.checked) {
+        if (T.testAlarmSound) T.testAlarmSound();
+        else T.playBeepPattern();
+      }
     });
+
+    const testAlarmBtn = document.getElementById("btnTestAlarmSound");
+    if (testAlarmBtn) {
+      testAlarmBtn.addEventListener("click", async () => {
+        const mode = T.testAlarmSound ? await T.testAlarmSound() : (T.playBeepPattern(), "web");
+        showToast(mode === "native" ? "🔊 Test allarme nativo avviato!" : "🔊 Test suono Web avviato!", "success");
+      });
+    }
 
     document.getElementById("prefNotifications").addEventListener("change", async e => {
       if (e.target.checked) {

@@ -8,8 +8,9 @@
   const S = global.GymStorage;
 
   function formatDec(num) {
-    const n = Math.round(S.parseNum(num) * 10) / 10;
-    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ",");
+    const n = Math.round(S.parseNum(num) * 100) / 100;
+    if (Number.isInteger(n)) return String(n);
+    return String(n).replace(".", ",");
   }
 
   function formatRestShort(sec) {

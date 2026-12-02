@@ -26,6 +26,7 @@ public class RestTimerService extends Service {
     private PowerManager.WakeLock wakeLock = null;
     private long currentScheduledEndMs = 0L;
     private boolean expirationRunning = false;
+    private boolean detachedDoneNotification = false;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -44,6 +45,7 @@ public class RestTimerService extends Service {
         SharedPreferences prefs = getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, Context.MODE_PRIVATE);
 
         if (ACTION_SVC_EXPIRED.equals(action)) {
+            detachedDoneNotification = false;
             long endMs = intent.getLongExtra(
                 RestTimerNotificationHelper.EXTRA_END_TIME_MS,
                 prefs.getLong(RestTimerNotificationHelper.KEY_END_TIME_MS, 0L)
@@ -63,6 +65,7 @@ public class RestTimerService extends Service {
         }
 
         if (ACTION_SVC_START.equals(action)) {
+            detachedDoneNotification = false;
             long endMs = intent.getLongExtra(
                 RestTimerNotificationHelper.EXTRA_END_TIME_MS,
                 prefs.getLong(RestTimerNotificationHelper.KEY_END_TIME_MS, 0L)
@@ -133,10 +136,9 @@ public class RestTimerService extends Service {
             .apply();
 
         NotificationManagerCompat nm = NotificationManagerCompat.from(this);
-        nm.cancel(RestTimerNotificationHelper.NOTIF_ONGOING_ID);
-
         Notification doneNotif = RestTimerNotificationHelper.buildFinishedNotification(this, exerciseName);
         startForegroundCompat(RestTimerNotificationHelper.NOTIF_DONE_ID, doneNotif);
+        nm.cancel(RestTimerNotificationHelper.NOTIF_ONGOING_ID);
         try {
             nm.notify(RestTimerNotificationHelper.NOTIF_DONE_ID, doneNotif);
         } catch (SecurityException ignored) {}
@@ -157,6 +159,7 @@ public class RestTimerService extends Service {
                     .apply();
                 RestTimerPlugin.emitAction("alarm_ended", 0L, endNow, false);
                 releaseWakeLock();
+                detachedDoneNotification = true;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     try {
                         stopForeground(STOP_FOREGROUND_DETACH);
@@ -234,6 +237,17 @@ public class RestTimerService extends Service {
         cancelPendingHandler();
         RestAlarmPlayer.stop(this);
         releaseWakeLock();
+        if (!detachedDoneNotification) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                } else {
+                    @SuppressWarnings("deprecation")
+                    boolean remove = true;
+                    stopForeground(remove);
+                }
+            } catch (Throwable ignored) {}
+        }
         super.onDestroy();
     }
 }

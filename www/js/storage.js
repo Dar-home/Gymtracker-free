@@ -351,6 +351,7 @@
     const line = String(text || "").split(/\r?\n/).find(l => l.trim() !== "") || "";
     let semis = 0;
     let commas = 0;
+    let tabs = 0;
     let inQuotes = false;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
@@ -360,8 +361,11 @@
         semis++;
       } else if (!inQuotes && ch === ",") {
         commas++;
+      } else if (!inQuotes && ch === "\t") {
+        tabs++;
       }
     }
+    if (tabs > semis && tabs > commas) return "\t";
     return semis >= commas ? ";" : ",";
   }
 
@@ -418,12 +422,15 @@
       : (/forza/i.test(stimRaw) ? "Forza" : "Ipertrofia");
     const restNum = parseInt(parseNum(raw.defaultRestSec), 10);
     const defaultRestSec = Math.min(600, Math.max(10, restNum || 90));
+    const stepNum = parseNum(raw.weightStep);
+    const weightStep = stepNum >= 0.25 ? Math.min(50, Math.round(stepNum * 100) / 100) : null;
 
     return {
       name,
       muscleGroup,
       defaultStimulus,
       defaultRestSec,
+      weightStep,
       note: stripCsvFormulaGuard(raw.note).slice(0, 200)
     };
   }
@@ -435,6 +442,15 @@
   function parseCatalogText(rawText) {
     const text = String(rawText == null ? "" : rawText).replace(/^\uFEFF/, "").trim();
     if (!text) return { items: [], skipped: 0, errors: ["File vuoto"] };
+
+    // Un .xlsx (o un .xls) non è testo: evita di importare spazzatura binaria.
+    if (text.indexOf("\u0000") !== -1 || text.startsWith("PK\u0003\u0004")) {
+      return { items: [], skipped: 0, errors: ["Il file sembra un Excel (.xlsx/.xls) o un binario: salvalo come CSV UTF-8 oppure JSON"] };
+    }
+    // FileReader legge in UTF-8: i byte non validi diventano U+FFFD.
+    if (text.indexOf("\uFFFD") !== -1) {
+      return { items: [], skipped: 0, errors: ["Il file non è codificato in UTF-8: in Excel scegli “CSV UTF-8” e riprova"] };
+    }
 
     const errors = [];
     const items = [];
@@ -462,7 +478,11 @@
       items.push(item);
     }
 
-    if (text[0] === "{" || text[0] === "[") {
+    // JSON solo se il contenuto lo è davvero: un CSV può iniziare con "[" (es. "[WIP] Panca;...").
+    const looksLikeJson = text[0] === "{" ||
+      (text[0] === "[" && /^\[\s*[{["\d\]tfn-]/.test(text));
+
+    if (looksLikeJson) {
       let parsed;
       try {
         parsed = JSON.parse(text);
@@ -487,6 +507,7 @@
           muscleGroup: pickFirst(raw, ["muscleGroup", "muscle", "gruppo", "gruppoMuscolare"]),
           defaultStimulus: pickFirst(raw, ["defaultStimulus", "stimulus", "stimolo", "focus"]),
           defaultRestSec: pickFirst(raw, ["defaultRestSec", "restSec", "rest", "recupero"]),
+          weightStep: pickFirst(raw, ["weightStep", "stepKg", "step", "incremento"]),
           note: pickFirst(raw, ["note", "nota", "notes"])
         }, `Riga ${idx + 1}`);
       });
@@ -501,6 +522,7 @@
       name: ["nome", "name", "esercizio", "exercise", "esercizionome", "exercisename"],
       muscle: ["gruppo", "gruppomuscolare", "muscle", "musclegroup", "distretto", "categoria"],
       stimulus: ["stimolo", "stimulus", "focus", "tipo", "obiettivo"],
+      step: ["stepkg", "step", "incremento", "incrementokg", "weightstep"],
       rest: ["recupero", "recuperos", "rest", "restsec", "recuperosecondi", "secondi", "restseconds", "riposo"],
       note: ["note", "nota", "notes", "commento", "annotazioni"]
     };
@@ -535,6 +557,7 @@
         muscleGroup: headerMap.muscle != null ? row[headerMap.muscle] : "",
         defaultStimulus: headerMap.stimulus != null ? row[headerMap.stimulus] : "",
         defaultRestSec: headerMap.rest != null ? row[headerMap.rest] : "",
+        weightStep: headerMap.step != null ? row[headerMap.step] : "",
         note: headerMap.note != null ? row[headerMap.note] : ""
       }, `Riga ${i + 1}`);
     }
@@ -550,15 +573,17 @@
   }
 
   function buildCatalogCsv(catalog) {
-    const rows = [["Nome", "Gruppo muscolare", "Stimolo", "Recupero (s)", "Note"]];
+    const rows = [["Nome", "Gruppo muscolare", "Stimolo", "Step (kg)", "Recupero (s)", "Note"]];
     (catalog || [])
       .slice()
       .sort((a, b) => String(a.name).localeCompare(String(b.name), "it"))
       .forEach(c => {
+        const step = parseNum(c.weightStep);
         rows.push([
           c.name,
           c.muscleGroup,
           c.defaultStimulus || "Ipertrofia",
+          step > 0 ? String(Math.round(step * 100) / 100).replace(".", ",") : "",
           c.defaultRestSec || 90,
           c.note || ""
         ]);
@@ -738,7 +763,7 @@
             { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12", defaultWeight: 65, restSec: 120, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "10–12", defaultWeight: 62.5, restSec: 105, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
-            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 60, supersetGroupId: null, note: "Attivazione + mini-serie brevi" },
+            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 20, supersetGroupId: null, note: "Attivazione + mini-serie brevi" },
             { id: uid("ex"), catalogId: "cat_curl_macc", name: "Curl bicipiti (macchina o cavo)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 30, restSec: 90, supersetGroupId: ssA, note: "" },
             { id: uid("ex"), catalogId: "cat_pushdown_barra", name: "Pushdown tricipiti al cavo (barra)", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssA, note: "" }
           ]
@@ -770,7 +795,7 @@
             { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 72.5, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
             { id: uid("ex"), catalogId: "cat_butterfly", name: "Butterfly / Pec Deck", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 75, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
-            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 60, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "myo_reps", sets: 3, repsTarget: "12–15", defaultWeight: 8, restSec: 20, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_curl_martello", name: "Curl a martello al cavo (corda)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssC, note: "" },
             { id: uid("ex"), catalogId: "cat_pushdown_corda", name: "Pushdown tricipiti con corda", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: ssC, note: "" }
           ]

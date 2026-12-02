@@ -9,9 +9,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.text.format.DateFormat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import java.util.Date;
 
 public final class RestTimerNotificationHelper {
 
@@ -24,7 +26,8 @@ public final class RestTimerNotificationHelper {
     public static final String KEY_LAST_ACTION = "lastAction";
     public static final String KEY_UPDATED_AT_MS = "updatedAtMs";
 
-    public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing";
+    public static final String CHANNEL_ONGOING_LEGACY_ID = "gymtracker_rest_ongoing";
+    public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing_v2";
     public static final String CHANNEL_DONE_ID = "gymtracker_rest_done_v2";
 
     public static final int NOTIF_ONGOING_ID = 92001;
@@ -48,12 +51,16 @@ public final class RestTimerNotificationHelper {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 
+        try {
+            nm.deleteNotificationChannel(CHANNEL_ONGOING_LEGACY_ID);
+        } catch (Throwable ignored) {}
+
         NotificationChannel ongoing = new NotificationChannel(
             CHANNEL_ONGOING_ID,
             "Recupero in corso",
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_DEFAULT
         );
-        ongoing.setDescription("Mostra il countdown del recupero anche con app in background");
+        ongoing.setDescription("Mostra il countdown live nella barra di stato, tendina e schermata di blocco");
         ongoing.setShowBadge(false);
         ongoing.setSound(null, null);
         ongoing.enableVibration(false);
@@ -77,15 +84,24 @@ public final class RestTimerNotificationHelper {
         ensureChannels(ctx);
         String safeName = exerciseName == null ? "" : exerciseName.trim();
         String title = safeName.isEmpty() ? "Recupero in corso" : "Recupero · " + safeName;
+        String endClock = "";
+        try {
+            endClock = DateFormat.getTimeFormat(ctx).format(new Date(endTimeMs));
+        } catch (Throwable ignored) {}
+        String subText = endClock.isEmpty()
+            ? "Countdown attivo · Tocca per aprire"
+            : "Fine recupero alle " + endClock + " · Tocca per aprire";
+
         return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
-            .setSmallIcon(ctx.getApplicationInfo().icon)
+            .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle(title)
-            .setContentText("Controlla o regola il recupero")
+            .setContentText(subText)
             .setOngoing(true)
+            .setRequestPromotedOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
@@ -106,7 +122,7 @@ public final class RestTimerNotificationHelper {
             : "Pronto per la prossima serie: " + safeName;
 
         return new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
-            .setSmallIcon(ctx.getApplicationInfo().icon)
+            .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle("✅ Recupero completato!")
             .setContentText(body)
             .setAutoCancel(true)
