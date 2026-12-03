@@ -18,11 +18,12 @@ public class RestTimerService extends Service {
     public static final String ACTION_SVC_START = "com.gymtracker.abc.SVC_REST_START";
     public static final String ACTION_SVC_EXPIRED = "com.gymtracker.abc.SVC_REST_EXPIRED";
 
-    private static final long MAX_ALARM_DURATION_MS = 30000L;
+    private static final long MAX_ALARM_DURATION_MS = RestTimerNotificationHelper.MAX_ALARM_DURATION_MS;
     private static final long SILENT_VIBRATE_DURATION_MS = 1500L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable expireRunnable = null;
+    private Runnable tickRunnable = null;
     private PowerManager.WakeLock wakeLock = null;
     private long currentScheduledEndMs = 0L;
     private boolean expirationRunning = false;
@@ -102,6 +103,32 @@ public class RestTimerService extends Service {
             final long targetEnd = endMs;
             expireRunnable = () -> handleExpiration(targetEnd, finalExName, finalSound);
             handler.postDelayed(expireRunnable, remainingMs);
+
+            // Aggiorna ogni secondo il countdown grande in contentTitle + solo countdown su notch (setShortCriticalText)
+            tickRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    if (expirationRunning || currentScheduledEndMs != targetEnd) return;
+                    long rem = targetEnd - System.currentTimeMillis();
+                    if (rem <= 400L) return;
+                    try {
+                        Notification updated = RestTimerNotificationHelper.buildOngoingNotification(
+                            RestTimerService.this,
+                            targetEnd,
+                            finalExName
+                        );
+                        NotificationManagerCompat.from(RestTimerService.this).notify(
+                            RestTimerNotificationHelper.NOTIF_ONGOING_ID,
+                            updated
+                        );
+                    } catch (SecurityException ignored) {}
+                    long mod = rem % 1000L;
+                    long nextDelay = mod > 50L ? mod : 1000L;
+                    handler.postDelayed(this, nextDelay);
+                }
+            };
+            long firstMod = remainingMs % 1000L;
+            handler.postDelayed(tickRunnable, firstMod > 50L ? firstMod : 1000L);
             return START_NOT_STICKY;
         }
 
@@ -143,7 +170,7 @@ public class RestTimerService extends Service {
             nm.notify(RestTimerNotificationHelper.NOTIF_DONE_ID, doneNotif);
         } catch (SecurityException ignored) {}
 
-        acquireTimedWakeLock(35000L);
+        acquireTimedWakeLock(MAX_ALARM_DURATION_MS + 15000L);
         RestTimerPlugin.emitAction("expired", 0L, now, soundEnabled);
 
         long durationMs = soundEnabled ? MAX_ALARM_DURATION_MS : SILENT_VIBRATE_DURATION_MS;
@@ -194,6 +221,10 @@ public class RestTimerService extends Service {
         if (expireRunnable != null) {
             handler.removeCallbacks(expireRunnable);
             expireRunnable = null;
+        }
+        if (tickRunnable != null) {
+            handler.removeCallbacks(tickRunnable);
+            tickRunnable = null;
         }
     }
 

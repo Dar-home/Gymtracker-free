@@ -1,29 +1,32 @@
 package com.gymtracker.abc;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
-import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioTrack;
+import android.media.MediaPlayer;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 
 public final class RestAlarmPlayer {
 
-    private static final int SAMPLE_RATE = 44100;
-    private static final long REPEAT_INTERVAL_MS = 2400L;
+    private static final long VIBRATE_INTERVAL_MS = 2200L;
+    private static final long SHORT_CLIP_MAX_MS = 4000L;
+    private static final long SHORT_CLIP_PAUSE_MS = 950L;
 
     private static final Object LOCK = new Object();
     private static volatile boolean playing = false;
     private static volatile int generation = 0;
     private static Thread workerThread = null;
-    private static AudioTrack activeTrack = null;
+    private static MediaPlayer activePlayer = null;
     private static Ringtone activeRingtone = null;
     private static AudioFocusRequest activeFocusRequest = null;
 
@@ -57,33 +60,82 @@ public final class RestAlarmPlayer {
                 if (playSound) {
                     focusRequested = requestDuckFocus(appCtx);
                 }
-                short[] melodyPcm = playSound ? synthesizeMelodyPcm() : null;
+
+                PreparedSound sound = null;
+                boolean usingFallbackRingtone = false;
+                if (playSound && isCurrentGeneration(myGen)) {
+                    sound = prepareSoundPlayer(appCtx, myGen);
+                    if (sound == null && isCurrentGeneration(myGen)) {
+                        usingFallbackRingtone = startFallbackRingtone(appCtx, myGen);
+                    }
+                }
+
+                long nextVibrateAt = 0L;
+                long shortClipRestartAt = 0L;
+
+                if (sound != null && sound.player != null && isCurrentGeneration(myGen)) {
+                    try {
+                        sound.player.start();
+                    } catch (Throwable ignored) {
+                        sound = null;
+                        usingFallbackRingtone = startFallbackRingtone(appCtx, myGen);
+                    }
+                }
 
                 while (isCurrentGeneration(myGen)) {
-                    triggerVibration(appCtx);
-                    if (playSound) {
-                        boolean playedTrack = playPcmOnce(appCtx, melodyPcm, myGen);
-                        if (!playedTrack && isCurrentGeneration(myGen)) {
-                            playFallbackRingtone(appCtx);
-                        }
-                    }
-
-                    long elapsed = System.currentTimeMillis() - startedAt;
-                    if (elapsed >= totalLimitMs || !isCurrentGeneration(myGen)) {
+                    long now = System.currentTimeMillis();
+                    if (now - startedAt >= totalLimitMs) {
                         break;
                     }
 
-                    long stepWait = playSound ? REPEAT_INTERVAL_MS : Math.min(1200L, totalLimitMs);
-                    long sleepEnd = System.currentTimeMillis() + stepWait;
-                    while (isCurrentGeneration(myGen) && System.currentTimeMillis() < sleepEnd) {
-                        if (System.currentTimeMillis() - startedAt >= totalLimitMs) {
-                            break;
+                    if (now >= nextVibrateAt) {
+                        triggerVibration(appCtx);
+                        nextVibrateAt = now + VIBRATE_INTERVAL_MS;
+                    }
+
+                    if (sound != null && sound.player != null) {
+                        if (sound.errored) {
+                            stopActiveMedia();
+                            sound = null;
+                            if (isCurrentGeneration(myGen)) {
+                                usingFallbackRingtone = startFallbackRingtone(appCtx, myGen);
+                            }
+                        } else if (sound.isShortClip) {
+                            if (sound.completed) {
+                                if (shortClipRestartAt == 0L) {
+                                    shortClipRestartAt = now + SHORT_CLIP_PAUSE_MS;
+                                } else if (now >= shortClipRestartAt) {
+                                    shortClipRestartAt = 0L;
+                                    sound.completed = false;
+                                    try {
+                                        sound.player.seekTo(0);
+                                        sound.player.start();
+                                    } catch (Throwable ignored) {
+                                        sound.errored = true;
+                                    }
+                                }
+                            }
                         }
-                        try {
-                            Thread.sleep(Math.min(120L, Math.max(10L, sleepEnd - System.currentTimeMillis())));
-                        } catch (InterruptedException ignored) {
-                            break;
+                    } else if (playSound && usingFallbackRingtone) {
+                        Ringtone r;
+                        synchronized (LOCK) {
+                            r = activeRingtone;
                         }
+                        if (r != null) {
+                            try {
+                                if (!r.isPlaying() && isCurrentGeneration(myGen)) {
+                                    r.play();
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+
+                    long remaining = totalLimitMs - (System.currentTimeMillis() - startedAt);
+                    if (remaining <= 0L) break;
+                    try {
+                        Thread.sleep(Math.min(120L, Math.max(15L, remaining)));
+                    } catch (InterruptedException ignored) {
+                        break;
                     }
                 }
             } finally {
@@ -134,10 +186,152 @@ public final class RestAlarmPlayer {
         }
     }
 
+    private static final class PreparedSound {
+        final MediaPlayer player;
+        final boolean isShortClip;
+        volatile boolean completed = false;
+        volatile boolean errored = false;
+
+        PreparedSound(MediaPlayer player, boolean isShortClip) {
+            this.player = player;
+            this.isShortClip = isShortClip;
+        }
+    }
+
+    private static PreparedSound prepareSoundPlayer(Context appCtx, int myGen) {
+        SharedPreferences prefs = appCtx.getSharedPreferences(
+            RestTimerNotificationHelper.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        String customUriStr = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI, "");
+
+        if (customUriStr != null && !customUriStr.trim().isEmpty()) {
+            PreparedSound custom = buildMediaPlayerFromUri(appCtx, Uri.parse(customUriStr.trim()), myGen);
+            if (custom != null) {
+                return custom;
+            }
+        }
+        return buildMediaPlayerFromRawDefault(appCtx, myGen);
+    }
+
+    private static PreparedSound buildMediaPlayerFromUri(Context appCtx, Uri uri, int myGen) {
+        MediaPlayer mp = null;
+        try {
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(buildAudioAttributes(appCtx));
+            mp.setWakeMode(appCtx, PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setDataSource(appCtx, uri);
+            mp.prepare();
+
+            int durationMs = mp.getDuration();
+            boolean isShort = durationMs > 0 && durationMs <= SHORT_CLIP_MAX_MS;
+            mp.setLooping(!isShort);
+
+            PreparedSound ps = new PreparedSound(mp, isShort);
+            if (isShort) {
+                mp.setOnCompletionListener(p -> ps.completed = true);
+            }
+            mp.setOnErrorListener((p, what, extra) -> {
+                ps.errored = true;
+                return true;
+            });
+
+            synchronized (LOCK) {
+                if (!playing || generation != myGen) {
+                    mp.release();
+                    return null;
+                }
+                activePlayer = mp;
+            }
+            return ps;
+        } catch (Throwable ignored) {
+            if (mp != null) {
+                try { mp.release(); } catch (Throwable ignoredRel) {}
+            }
+            return null;
+        }
+    }
+
+    private static PreparedSound buildMediaPlayerFromRawDefault(Context appCtx, int myGen) {
+        MediaPlayer mp = null;
+        AssetFileDescriptor afd = null;
+        try {
+            afd = appCtx.getResources().openRawResourceFd(R.raw.gymtracker_alarm);
+            if (afd == null) return null;
+
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(buildAudioAttributes(appCtx));
+            mp.setWakeMode(appCtx, PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            afd.close();
+            afd = null;
+
+            // Il WAV predefinito contiene già la melodia + pausa pulita (2.20s): loop nativo continuo
+            mp.setLooping(true);
+            mp.prepare();
+
+            PreparedSound ps = new PreparedSound(mp, false);
+            mp.setOnErrorListener((p, what, extra) -> {
+                ps.errored = true;
+                return true;
+            });
+
+            synchronized (LOCK) {
+                if (!playing || generation != myGen) {
+                    mp.release();
+                    return null;
+                }
+                activePlayer = mp;
+            }
+            return ps;
+        } catch (Throwable ignored) {
+            if (afd != null) {
+                try { afd.close(); } catch (Throwable ignoredAfd) {}
+            }
+            if (mp != null) {
+                try { mp.release(); } catch (Throwable ignoredRel) {}
+            }
+            return null;
+        }
+    }
+
+    private static boolean startFallbackRingtone(Context ctx, int myGen) {
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (uri == null) {
+                uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            }
+            if (uri == null) return false;
+
+            Ringtone r = RingtoneManager.getRingtone(ctx, uri);
+            if (r == null) return false;
+            r.setAudioAttributes(buildAudioAttributes(ctx));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                r.setLooping(true);
+            }
+
+            synchronized (LOCK) {
+                if (!playing || generation != myGen) return false;
+                activeRingtone = r;
+            }
+            r.play();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isCurrentGeneration(int myGen) {
         synchronized (LOCK) {
             return playing && generation == myGen;
         }
+    }
+
+    private static AudioAttributes buildAudioAttributes(Context ctx) {
+        return new AudioAttributes.Builder()
+            .setUsage(chooseUsage(ctx))
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
     }
 
     private static int chooseUsage(Context ctx) {
@@ -159,10 +353,7 @@ public final class RestAlarmPlayer {
         try {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(chooseUsage(ctx))
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
+            AudioAttributes attrs = buildAudioAttributes(ctx);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(attrs)
@@ -207,182 +398,24 @@ public final class RestAlarmPlayer {
         } catch (Throwable ignored) {}
     }
 
-    private static short[] synthesizeMelodyPcm() {
-        double[] freqs = { 1174.66, 1396.91, 1174.66, 1760.00 };
-        double[] starts = { 0.00, 0.12, 0.24, 0.36 };
-        double[] durs = { 0.10, 0.10, 0.10, 0.17 };
-
-        double totalSec = 0.58;
-        int totalSamples = (int) Math.ceil(totalSec * SAMPLE_RATE);
-        double[] mix = new double[totalSamples];
-
-        for (int n = 0; n < freqs.length; n++) {
-            double f = freqs[n];
-            double fSub = f * 0.5;
-            int sStart = Math.max(0, (int) (starts[n] * SAMPLE_RATE));
-            int sDur = Math.max(1, (int) (durs[n] * SAMPLE_RATE));
-            int attackSamples = Math.max(1, (int) (0.010 * SAMPLE_RATE));
-            int releaseStart = Math.max(attackSamples, sDur - (int) (0.030 * SAMPLE_RATE));
-
-            for (int i = 0; i < sDur && (sStart + i) < totalSamples; i++) {
-                double t = (double) i / SAMPLE_RATE;
-                double env;
-                if (i < attackSamples) {
-                    env = (double) i / attackSamples;
-                } else if (i >= releaseStart) {
-                    env = Math.max(0.0, (double) (sDur - i) / Math.max(1, sDur - releaseStart));
-                } else {
-                    env = 1.0;
-                }
-                double phase = (t * f) % 1.0;
-                double tri = 1.0 - 4.0 * Math.abs(phase - 0.5);
-                double sub = Math.sin(2.0 * Math.PI * fSub * t);
-                double sample = (tri * 0.65 + sub * 0.35) * env * 0.68;
-                mix[sStart + i] += sample;
-            }
-        }
-
-        // Filtro passabasso a 1 polo (~2600 Hz) per rendere il tono caldo e morbido
-        double dt = 1.0 / SAMPLE_RATE;
-        double rc = 1.0 / (2.0 * Math.PI * 2600.0);
-        double alpha = dt / (rc + dt);
-        double prev = 0.0;
-        short[] pcm = new short[totalSamples];
-        for (int i = 0; i < totalSamples; i++) {
-            prev = prev + alpha * (mix[i] - prev);
-            double clamped = Math.max(-0.95, Math.min(0.95, prev));
-            pcm[i] = (short) (clamped * 32767.0);
-        }
-        return pcm;
-    }
-
-    private static boolean playPcmOnce(Context ctx, short[] pcm, int myGen) {
-        if (pcm == null || pcm.length == 0 || !isCurrentGeneration(myGen)) return false;
-        AudioTrack track = null;
-        try {
-            int usage = chooseUsage(ctx);
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(usage)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-            AudioFormat format = new AudioFormat.Builder()
-                .setSampleRate(SAMPLE_RATE)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .build();
-
-            int bufferBytes = pcm.length * 2;
-            track = new AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(bufferBytes)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build();
-
-            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
-                track.release();
-                return false;
-            }
-
-            synchronized (LOCK) {
-                if (!playing || generation != myGen) {
-                    track.release();
-                    return false;
-                }
-                activeTrack = track;
-            }
-
-            int written = track.write(pcm, 0, pcm.length);
-            if (written <= 0) {
-                return false;
-            }
-            track.play();
-            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                return false;
-            }
-
-            long waitMs = Math.round((pcm.length * 1000.0) / SAMPLE_RATE) + 40L;
-            long endWait = System.currentTimeMillis() + waitMs;
-            while (isCurrentGeneration(myGen) && System.currentTimeMillis() < endWait) {
-                try {
-                    Thread.sleep(Math.min(50L, Math.max(5L, endWait - System.currentTimeMillis())));
-                } catch (InterruptedException ignored) {
-                    break;
-                }
-            }
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            if (track != null) {
-                synchronized (LOCK) {
-                    if (activeTrack == track) {
-                        activeTrack = null;
-                    }
-                }
-                try {
-                    if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                        track.stop();
-                    }
-                } catch (Throwable ignored) {}
-                try {
-                    track.release();
-                } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static void playFallbackRingtone(Context ctx) {
-        try {
-            Ringtone prevRing;
-            synchronized (LOCK) {
-                prevRing = activeRingtone;
-                activeRingtone = null;
-            }
-            if (prevRing != null) {
-                try {
-                    if (prevRing.isPlaying()) prevRing.stop();
-                } catch (Throwable ignored) {}
-            }
-
-            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-            if (uri == null) {
-                uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            }
-            if (uri == null) return;
-            Ringtone r = RingtoneManager.getRingtone(ctx, uri);
-            if (r == null) return;
-            r.setAudioAttributes(
-                new AudioAttributes.Builder()
-                    .setUsage(chooseUsage(ctx))
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            );
-            synchronized (LOCK) {
-                if (!playing) return;
-                activeRingtone = r;
-            }
-            r.play();
-        } catch (Throwable ignored) {}
-    }
-
     private static void stopActiveMedia() {
-        AudioTrack trackToStop;
+        MediaPlayer mpToStop;
         Ringtone ringToStop;
         synchronized (LOCK) {
-            trackToStop = activeTrack;
-            activeTrack = null;
+            mpToStop = activePlayer;
+            activePlayer = null;
             ringToStop = activeRingtone;
             activeRingtone = null;
         }
-        if (trackToStop != null) {
+        if (mpToStop != null) {
             try {
-                if (trackToStop.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                    trackToStop.stop();
-                }
+                if (mpToStop.isPlaying()) mpToStop.stop();
             } catch (Throwable ignored) {}
             try {
-                trackToStop.release();
+                mpToStop.reset();
+            } catch (Throwable ignored) {}
+            try {
+                mpToStop.release();
             } catch (Throwable ignored) {}
         }
         if (ringToStop != null) {

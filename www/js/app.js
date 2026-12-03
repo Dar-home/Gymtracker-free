@@ -7,7 +7,7 @@
   const S = global.GymStorage;
   const T = global.GymTimers;
   const C = global.GymCoach;
-  const APP_BUILD = "2026-12-02.5";
+  const APP_BUILD = "2026-12-03.1";
 
   let state = null;
   let currentTab = "train";
@@ -5592,6 +5592,19 @@
     }
   }
 
+  async function renderAlarmSoundStatus() {
+    const lineEl = document.getElementById("alarmSoundStatusLine");
+    const pickBtn = document.getElementById("btnPickAlarmSound");
+    const resetBtn = document.getElementById("btnResetAlarmSound");
+    if (!lineEl || !T.getAlarmSoundInfo) return;
+    try {
+      const info = await T.getAlarmSoundInfo();
+      lineEl.textContent = `Suono: ${info.title || "Suono GymTracker (predefinito)"}`;
+      if (pickBtn) pickBtn.style.display = info.nativeSupported ? "inline-flex" : "none";
+      if (resetBtn) resetBtn.style.display = (info.nativeSupported && info.mode === "custom") ? "inline-flex" : "none";
+    } catch { /* ignorato */ }
+  }
+
   function renderDataView() {
     const totalSets = state.history.reduce((acc, s) => acc + (s.totalSets || 0), 0);
     document.getElementById("dataStatsGrid").innerHTML = `
@@ -5632,6 +5645,7 @@
     if (buildEl) buildEl.textContent = `Build ${APP_BUILD} · schema v${S.SCHEMA_VERSION}`;
     renderBackupStatus();
     renderExternalBackupStatus();
+    renderAlarmSoundStatus();
     renderStorageHealth();
   }
 
@@ -6028,8 +6042,47 @@
     const testAlarmBtn = document.getElementById("btnTestAlarmSound");
     if (testAlarmBtn) {
       testAlarmBtn.addEventListener("click", async () => {
-        const mode = T.testAlarmSound ? await T.testAlarmSound() : (T.playBeepPattern(), "web");
-        showToast(mode === "native" ? "🔊 Test allarme nativo avviato!" : "🔊 Test suono Web avviato!", "success");
+        const res = T.testAlarmSound ? await T.testAlarmSound() : (T.playBeepPattern(), { mode: "web", playing: true });
+        if (res && res.playing === false) {
+          showToast("🔇 Test allarme fermato");
+        } else {
+          showToast(
+            res && res.mode === "native"
+              ? "🔊 Test allarme avviato (tocca di nuovo per fermare)"
+              : "🔊 Test suono Web avviato!",
+            "success"
+          );
+        }
+      });
+    }
+
+    const pickAlarmBtn = document.getElementById("btnPickAlarmSound");
+    if (pickAlarmBtn) {
+      pickAlarmBtn.addEventListener("click", async () => {
+        if (!T.pickAlarmSound) return;
+        try {
+          const res = await T.pickAlarmSound();
+          if (res && !res.cancelled && !res.unsupported) {
+            await renderAlarmSoundStatus();
+            showToast(`🎵 Suono impostato: ${res.title || "Suoneria telefono"}`, "success");
+          }
+        } catch {
+          showToast("Impossibile aprire il selettore suonerie", "danger");
+        }
+      });
+    }
+
+    const resetAlarmBtn = document.getElementById("btnResetAlarmSound");
+    if (resetAlarmBtn) {
+      resetAlarmBtn.addEventListener("click", async () => {
+        if (!T.resetAlarmSound) return;
+        try {
+          await T.resetAlarmSound();
+          await renderAlarmSoundStatus();
+          showToast("↺ Ripristinato suono GymTracker predefinito", "success");
+        } catch {
+          showToast("Ripristino suono non riuscito", "danger");
+        }
       });
     }
 

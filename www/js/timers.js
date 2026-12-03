@@ -6,8 +6,8 @@
 
   const REST_NOTIF_ID = 91025;
   const REST_CHANNEL_ID = "gymtracker_rest_channel";
-  const MAX_ALARM_MS = 45000;
-  const ALARM_REPEAT_MS = 2400;
+  const MAX_ALARM_MS = 5 * 60 * 1000;
+  const ALARM_REPEAT_MS = 2200;
 
   let audioCtx = null;
   let wakeLockSentinel = null;
@@ -293,13 +293,47 @@
     const nativePlugin = getNativeRestTimerPlugin();
     if (nativePlugin && typeof nativePlugin.testSound === "function") {
       try {
-        await nativePlugin.testSound();
-        return "native";
+        const res = await nativePlugin.testSound();
+        return { mode: "native", playing: res ? res.playing !== false : true };
       } catch { /* fallback WebAudio */ }
     }
     unlockAudio();
     playBeepPattern();
-    return "web";
+    return { mode: "web", playing: true };
+  }
+
+  async function getAlarmSoundInfo() {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (!nativePlugin || typeof nativePlugin.getAlarmSoundInfo !== "function") {
+      return { nativeSupported: false, mode: "default", uri: "", title: "Suono GymTracker (predefinito)" };
+    }
+    try {
+      const res = await nativePlugin.getAlarmSoundInfo();
+      return {
+        nativeSupported: true,
+        mode: res && res.mode === "custom" ? "custom" : "default",
+        uri: (res && res.uri) || "",
+        title: (res && res.title) || "Suono GymTracker (predefinito)"
+      };
+    } catch {
+      return { nativeSupported: true, mode: "default", uri: "", title: "Suono GymTracker (predefinito)" };
+    }
+  }
+
+  async function pickAlarmSound() {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (!nativePlugin || typeof nativePlugin.pickAlarmSound !== "function") {
+      return { cancelled: true, unsupported: true };
+    }
+    return await nativePlugin.pickAlarmSound();
+  }
+
+  async function resetAlarmSound() {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (!nativePlugin || typeof nativePlugin.resetAlarmSound !== "function") {
+      return { mode: "default", uri: "", title: "Suono GymTracker (predefinito)" };
+    }
+    return await nativePlugin.resetAlarmSound();
   }
 
   function syncActiveRestSoundPref() {
@@ -704,7 +738,7 @@
         // Rete di sicurezza in foreground: se l'evento nativo tarda >1.5s, suona comunque via WebAudio
         nativeFallbackTriggered = true;
         startAlarmLoop();
-      } else if (hasNative && rt.isAlarming && rt.alarmStartedAtMs > 0 && Date.now() - rt.alarmStartedAtMs >= 32000) {
+      } else if (hasNative && rt.isAlarming && rt.alarmStartedAtMs > 0 && Date.now() - rt.alarmStartedAtMs >= MAX_ALARM_MS + 5000) {
         rt.isAlarming = false;
         persist();
       }
@@ -718,6 +752,9 @@
     unlockAudio,
     playBeepPattern,
     testAlarmSound,
+    getAlarmSoundInfo,
+    pickAlarmSound,
+    resetAlarmSound,
     syncActiveRestSoundPref,
     getCapacitorLocalNotifications,
     ensureNativeNotificationReady,

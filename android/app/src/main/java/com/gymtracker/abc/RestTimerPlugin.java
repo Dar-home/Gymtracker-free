@@ -1,18 +1,27 @@
 package com.gymtracker.abc;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.lang.ref.WeakReference;
 
 @CapacitorPlugin(name = "RestTimer")
 public class RestTimerPlugin extends Plugin {
 
+    private static final String DEFAULT_SOUND_LABEL = "Suono GymTracker (predefinito)";
     private static WeakReference<RestTimerPlugin> instanceRef = new WeakReference<>(null);
 
     @Override
@@ -86,9 +95,119 @@ public class RestTimerPlugin extends Plugin {
 
     @PluginMethod
     public void testSound(PluginCall call) {
-        RestAlarmPlayer.startLoop(getContext(), true, 1200L, null);
         JSObject ret = new JSObject();
-        ret.put("played", true);
+        if (RestAlarmPlayer.isPlaying()) {
+            RestAlarmPlayer.stop(getContext());
+            ret.put("playing", false);
+            call.resolve(ret);
+            return;
+        }
+        RestAlarmPlayer.startLoop(getContext(), true, 4500L, null);
+        ret.put("playing", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getAlarmSoundInfo(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(
+            RestTimerNotificationHelper.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        String uri = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI, "");
+        String title = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_TITLE, "");
+        boolean isCustom = uri != null && !uri.trim().isEmpty();
+
+        JSObject ret = new JSObject();
+        ret.put("mode", isCustom ? "custom" : "default");
+        ret.put("uri", isCustom ? uri : "");
+        ret.put("title", isCustom && title != null && !title.trim().isEmpty() ? title : DEFAULT_SOUND_LABEL);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void resetAlarmSound(PluginCall call) {
+        getContext().getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI)
+            .remove(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_TITLE)
+            .apply();
+        JSObject ret = new JSObject();
+        ret.put("mode", "default");
+        ret.put("uri", "");
+        ret.put("title", DEFAULT_SOUND_LABEL);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickAlarmSound(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(
+            RestTimerNotificationHelper.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        String existingUriStr = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI, "");
+        Uri existingUri = (existingUriStr != null && !existingUriStr.trim().isEmpty())
+            ? Uri.parse(existingUriStr.trim())
+            : RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+
+        Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Scegli suono fine recupero");
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+        if (existingUri != null) {
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri);
+        }
+        startActivityForResult(call, intent, "onPickAlarmSoundResult");
+    }
+
+    @ActivityCallback
+    private void onPickAlarmSoundResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri pickedUri;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pickedUri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+        } else {
+            @SuppressWarnings("deprecation")
+            Uri legacyUri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+            pickedUri = legacyUri;
+        }
+
+        if (pickedUri == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        String title = "Suoneria telefono";
+        try {
+            Ringtone r = RingtoneManager.getRingtone(getContext(), pickedUri);
+            if (r != null) {
+                String t = r.getTitle(getContext());
+                if (t != null && !t.trim().isEmpty()) {
+                    title = t.trim();
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        getContext().getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI, pickedUri.toString())
+            .putString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_TITLE, title)
+            .apply();
+
+        JSObject ret = new JSObject();
+        ret.put("cancelled", false);
+        ret.put("mode", "custom");
+        ret.put("uri", pickedUri.toString());
+        ret.put("title", title);
         call.resolve(ret);
     }
 

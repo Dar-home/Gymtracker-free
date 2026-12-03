@@ -2630,8 +2630,13 @@
           <div class="toggle-row">
             <div>
               <div style="font-weight:700; font-size:0.9rem;">Allarme sonoro e vibrazione</div>
-              <div style="font-size:0.78rem; color:var(--text-muted);">Suono ripetuto allo scadere del recupero fino a conferma</div>
-              <button type="button" id="btnTestAlarmSound" class="btn btn-secondary btn-sm" style="margin-top:6px;">🔊 Prova allarme</button>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Suona fino a 5 minuti allo scadere del recupero finché non premi Ferma</div>
+              <div id="alarmSoundStatusLine" style="font-size:0.75rem; color:var(--accent); margin-top:4px; font-weight:700;">Suono: Suono GymTracker (predefinito)</div>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">
+                <button type="button" id="btnTestAlarmSound" class="btn btn-secondary btn-sm">🔊 Prova allarme</button>
+                <button type="button" id="btnPickAlarmSound" class="btn btn-secondary btn-sm" style="display:none;">🎵 Scegli dal telefono</button>
+                <button type="button" id="btnResetAlarmSound" class="btn btn-secondary btn-sm" style="display:none;">↺ Predefinito</button>
+              </div>
             </div>
             <label class="switch">
               <input type="checkbox" id="prefSound" />

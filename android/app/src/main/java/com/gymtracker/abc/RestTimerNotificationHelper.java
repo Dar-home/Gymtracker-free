@@ -9,11 +9,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.text.format.DateFormat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
-import java.util.Date;
+import java.util.Locale;
 
 public final class RestTimerNotificationHelper {
 
@@ -25,6 +24,10 @@ public final class RestTimerNotificationHelper {
     public static final String KEY_LAST_EXPIRED_END_MS = "lastExpiredEndMs";
     public static final String KEY_LAST_ACTION = "lastAction";
     public static final String KEY_UPDATED_AT_MS = "updatedAtMs";
+    public static final String KEY_CUSTOM_SOUND_URI = "customSoundUri";
+    public static final String KEY_CUSTOM_SOUND_TITLE = "customSoundTitle";
+
+    public static final long MAX_ALARM_DURATION_MS = 5L * 60L * 1000L;
 
     public static final String CHANNEL_ONGOING_LEGACY_ID = "gymtracker_rest_ongoing";
     public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing_v2";
@@ -80,22 +83,25 @@ public final class RestTimerNotificationHelper {
         nm.createNotificationChannel(done);
     }
 
+    public static String formatCountdown(long remainingMs) {
+        long sec = Math.max(0L, (remainingMs + 999L) / 1000L);
+        long m = sec / 60L;
+        long r = sec % 60L;
+        return String.format(Locale.US, "%02d:%02d", m, r);
+    }
+
     public static Notification buildOngoingNotification(Context ctx, long endTimeMs, String exerciseName) {
         ensureChannels(ctx);
+        long remMs = Math.max(0L, endTimeMs - System.currentTimeMillis());
+        String mmss = formatCountdown(remMs);
         String safeName = exerciseName == null ? "" : exerciseName.trim();
-        String title = safeName.isEmpty() ? "Recupero in corso" : "Recupero · " + safeName;
-        String endClock = "";
-        try {
-            endClock = DateFormat.getTimeFormat(ctx).format(new Date(endTimeMs));
-        } catch (Throwable ignored) {}
-        String subText = endClock.isEmpty()
-            ? "Countdown attivo · Tocca per aprire"
-            : "Fine recupero alle " + endClock + " · Tocca per aprire";
+        String subLine = safeName.isEmpty() ? "Recupero" : "Recupero · " + safeName;
 
         return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
-            .setContentTitle(title)
-            .setContentText(subText)
+            .setContentTitle(mmss)
+            .setContentText(subLine)
+            .setShortCriticalText(mmss)
             .setOngoing(true)
             .setRequestPromotedOngoing(true)
             .setOnlyAlertOnce(true)
@@ -211,7 +217,7 @@ public final class RestTimerNotificationHelper {
             RestAlarmPlayer.startLoop(
                 ctx.getApplicationContext(),
                 soundEnabled,
-                soundEnabled ? 30000L : 1500L,
+                soundEnabled ? MAX_ALARM_DURATION_MS : 1500L,
                 null
             );
             RestTimerPlugin.emitAction("expired", 0L, now, soundEnabled);
