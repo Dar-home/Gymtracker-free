@@ -31,7 +31,8 @@ public final class RestTimerNotificationHelper {
 
     public static final String CHANNEL_ONGOING_LEGACY_ID = "gymtracker_rest_ongoing";
     public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing_v2";
-    public static final String CHANNEL_DONE_ID = "gymtracker_rest_done_v2";
+    public static final String CHANNEL_DONE_LEGACY_ID = "gymtracker_rest_done_v2";
+    public static final String CHANNEL_DONE_ID = "gymtracker_rest_done_v3";
 
     public static final int NOTIF_ONGOING_ID = 92001;
     public static final int NOTIF_DONE_ID = 92002;
@@ -56,6 +57,7 @@ public final class RestTimerNotificationHelper {
 
         try {
             nm.deleteNotificationChannel(CHANNEL_ONGOING_LEGACY_ID);
+            nm.deleteNotificationChannel(CHANNEL_DONE_LEGACY_ID);
         } catch (Throwable ignored) {}
 
         NotificationChannel ongoing = new NotificationChannel(
@@ -63,7 +65,7 @@ public final class RestTimerNotificationHelper {
             "Recupero in corso",
             NotificationManager.IMPORTANCE_DEFAULT
         );
-        ongoing.setDescription("Mostra il countdown live nella barra di stato, tendina e schermata di blocco");
+        ongoing.setDescription("Mostra il countdown live nella barra di stato, notch e schermata di blocco");
         ongoing.setShowBadge(false);
         ongoing.setSound(null, null);
         ongoing.enableVibration(false);
@@ -75,10 +77,11 @@ public final class RestTimerNotificationHelper {
             "Fine Recupero",
             NotificationManager.IMPORTANCE_HIGH
         );
-        done.setDescription("Avviso alla scadenza del recupero (audio gestito da GymTracker)");
+        done.setDescription("Avviso alla scadenza del recupero su schermata di blocco e notch");
         // Audio e vibrazione gestiti dal RestAlarmPlayer su flusso sveglia/media
         done.setSound(null, null);
         done.enableVibration(false);
+        done.setBypassDnd(true);
         done.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(done);
     }
@@ -90,13 +93,12 @@ public final class RestTimerNotificationHelper {
         return String.format(Locale.US, "%02d:%02d", m, r);
     }
 
-    public static Notification buildOngoingNotification(Context ctx, long endTimeMs, String exerciseName) {
-        ensureChannels(ctx);
-        long remMs = Math.max(0L, endTimeMs - System.currentTimeMillis());
-        String mmss = formatCountdown(remMs);
-        String safeName = exerciseName == null ? "" : exerciseName.trim();
-        String subLine = safeName.isEmpty() ? "Recupero" : "Recupero · " + safeName;
-
+    private static NotificationCompat.Builder createOngoingBuilder(
+        Context ctx,
+        long endTimeMs,
+        String mmss,
+        String subLine
+    ) {
         return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle(mmss)
@@ -116,29 +118,61 @@ public final class RestTimerNotificationHelper {
             .setContentIntent(buildOpenAppIntent(ctx))
             .addAction(0, "-15s", buildActionIntent(ctx, ACTION_MINUS_15, 92011))
             .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
-            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92013))
+            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92013));
+    }
+
+    public static Notification buildOngoingNotification(Context ctx, long endTimeMs, String exerciseName) {
+        ensureChannels(ctx);
+        long remMs = Math.max(0L, endTimeMs - System.currentTimeMillis());
+        String mmss = formatCountdown(remMs);
+        String safeName = exerciseName == null ? "" : exerciseName.trim().toUpperCase(Locale.getDefault());
+        String subLine = safeName.isEmpty() ? "Recupero" : "Recupero · " + safeName;
+
+        Notification publicVer = createOngoingBuilder(ctx, endTimeMs, mmss, subLine).build();
+        return createOngoingBuilder(ctx, endTimeMs, mmss, subLine)
+            .setPublicVersion(publicVer)
             .build();
     }
 
-    public static Notification buildFinishedNotification(Context ctx, String exerciseName) {
-        ensureChannels(ctx);
-        String safeName = exerciseName == null ? "" : exerciseName.trim();
-        String body = safeName.isEmpty()
-            ? "Pronto per la prossima serie!"
-            : "Pronto per la prossima serie: " + safeName;
-
-        return new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
+    private static NotificationCompat.Builder createFinishedBuilder(
+        Context ctx,
+        String body,
+        boolean isAlarming
+    ) {
+        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
-            .setContentTitle("✅ Recupero completato!")
+            .setContentTitle(isAlarming ? "00:00 · FINE RECUPERO" : "Recupero completato")
             .setContentText(body)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOngoing(isAlarming)
+            .setRequestPromotedOngoing(isAlarming)
+            .setAutoCancel(!isAlarming)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(buildOpenAppIntent(ctx))
             .setDeleteIntent(buildActionIntent(ctx, ACTION_STOP_ALARM, 92015))
             .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP_ALARM, 92014))
-            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
+            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012));
+        if (isAlarming) {
+            b.setShortCriticalText("FINE");
+        }
+        return b;
+    }
+
+    public static Notification buildFinishedNotification(Context ctx, String exerciseName) {
+        return buildFinishedNotification(ctx, exerciseName, true);
+    }
+
+    public static Notification buildFinishedNotification(Context ctx, String exerciseName, boolean isAlarming) {
+        ensureChannels(ctx);
+        String safeName = exerciseName == null ? "" : exerciseName.trim().toUpperCase(Locale.getDefault());
+        String body = safeName.isEmpty()
+            ? "Pronto per la prossima serie"
+            : safeName;
+
+        Notification publicVer = createFinishedBuilder(ctx, body, isAlarming).build();
+        return createFinishedBuilder(ctx, body, isAlarming)
+            .setPublicVersion(publicVer)
             .build();
     }
 

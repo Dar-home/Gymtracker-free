@@ -2410,22 +2410,110 @@
       flex: 1 1 110px;
     }
 
-    .plate-chips-row {
+    /* Nomi esercizi in MAIUSCOLO + separazione Contesto vs Campi Compilabili */
+    .ex-title,
+    .ss-sub-title .ss-ex-name {
+      text-transform: uppercase;
+      letter-spacing: 0.025em;
+    }
+
+    .ex-section-label {
+      font-size: 0.65rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .ex-context-zone {
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px;
+      padding: 9px 10px;
+      margin-bottom: 10px;
+    }
+
+    .ex-context-zone .ex-note-box {
+      margin-top: 6px;
+      margin-bottom: 0;
+    }
+
+    .ex-editable-zone {
+      background: rgba(30, 41, 59, 0.58);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 12px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+
+    .ex-editable-zone .ex-section-label {
+      color: var(--accent);
+    }
+
+    .ex-params-bar {
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       gap: 6px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.2);
+    }
+
+    /* Selettore rapido Anno/Mese sul Calendario */
+    .cal-month-btn {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 6px 12px;
+      font-size: 0.98rem;
+      font-weight: 800;
+      text-transform: capitalize;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .cal-month-btn:active { transform: scale(0.97); }
+
+    .cal-picker-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
       margin-top: 8px;
     }
 
-    .plate-chip {
-      padding: 6px 10px;
-      border-radius: 9px;
-      background: var(--accent-soft);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      color: #bae6fd;
-      font-weight: 800;
-      font-size: 0.84rem;
+    .cal-picker-card {
+      background: var(--bg);
+      border: 1px solid var(--border-light);
+      border-radius: 11px;
+      padding: 10px 6px;
+      color: var(--text);
+      text-align: center;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
     }
+    .cal-picker-card.is-current {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #e0f2fe;
+    }
+    .cal-picker-card.has-data {
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+    .cal-picker-card:active { transform: scale(0.96); }
+    .cal-picker-main { font-size: 0.94rem; font-weight: 800; }
+    .cal-picker-sub { font-size: 0.7rem; color: var(--text-muted); font-weight: 700; }
+    .cal-picker-card.has-data .cal-picker-sub { color: #86efac; }
 
     .pr-summary-box {
       margin-top: 10px;
@@ -2666,7 +2754,7 @@
           <div class="toggle-row">
             <div>
               <div style="font-weight:700; font-size:0.9rem;">Mostra e usa RIR (opzionale)</div>
-              <div style="font-size:0.78rem; color:var(--text-muted);">Se spento, nasconde la colonna RIR in Allena e basa i consigli solo su carichi, ripetizioni, calo tra serie e storico</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Se spento, nasconde la colonna RIR in Allenamento e basa i consigli solo su carichi, ripetizioni, calo tra serie e storico</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="prefUseRirInAdvice" />
@@ -2846,7 +2934,7 @@
   <nav class="bottom-nav" aria-label="Navigazione principale">
     <button class="nav-btn active" data-tab="train" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5h11"/><path d="M6.5 17.5h11"/><path d="M4 9v6"/><path d="M20 9v6"/><path d="M7 5v14"/><path d="M17 5v14"/></svg>
-      <span>Allena</span>
+      <span>Allenamento</span>
     </button>
     <button class="nav-btn" data-tab="calendar" type="button" aria-label="Calendario allenamenti">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>

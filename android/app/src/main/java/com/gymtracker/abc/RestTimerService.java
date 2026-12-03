@@ -163,18 +163,20 @@ public class RestTimerService extends Service {
             .apply();
 
         NotificationManagerCompat nm = NotificationManagerCompat.from(this);
-        Notification doneNotif = RestTimerNotificationHelper.buildFinishedNotification(this, exerciseName);
+        Notification doneNotif = RestTimerNotificationHelper.buildFinishedNotification(this, exerciseName, soundEnabled);
         startForegroundCompat(RestTimerNotificationHelper.NOTIF_DONE_ID, doneNotif);
         nm.cancel(RestTimerNotificationHelper.NOTIF_ONGOING_ID);
         try {
             nm.notify(RestTimerNotificationHelper.NOTIF_DONE_ID, doneNotif);
         } catch (SecurityException ignored) {}
 
+        wakeScreenBriefly();
         acquireTimedWakeLock(MAX_ALARM_DURATION_MS + 15000L);
         RestTimerPlugin.emitAction("expired", 0L, now, soundEnabled);
 
         long durationMs = soundEnabled ? MAX_ALARM_DURATION_MS : SILENT_VIBRATE_DURATION_MS;
         final Context appCtx = getApplicationContext();
+        final String doneExName = exerciseName;
         RestAlarmPlayer.startLoop(appCtx, soundEnabled, durationMs, () -> {
             handler.post(() -> {
                 expirationRunning = false;
@@ -187,6 +189,10 @@ public class RestTimerService extends Service {
                 RestTimerPlugin.emitAction("alarm_ended", 0L, endNow, false);
                 releaseWakeLock();
                 detachedDoneNotification = true;
+                try {
+                    Notification settled = RestTimerNotificationHelper.buildFinishedNotification(appCtx, doneExName, false);
+                    NotificationManagerCompat.from(appCtx).notify(RestTimerNotificationHelper.NOTIF_DONE_ID, settled);
+                } catch (SecurityException ignored) {}
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     try {
                         stopForeground(STOP_FOREGROUND_DETACH);
@@ -226,6 +232,23 @@ public class RestTimerService extends Service {
             handler.removeCallbacks(tickRunnable);
             tickRunnable = null;
         }
+    }
+
+    private void wakeScreenBriefly() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                @SuppressWarnings("deprecation")
+                PowerManager.WakeLock screenLock = pm.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | PowerManager.ON_AFTER_RELEASE,
+                    "GymTracker:RestAlarmScreenWake"
+                );
+                screenLock.setReferenceCounted(false);
+                screenLock.acquire(2500L);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void acquireTimedWakeLock(long timeoutMs) {

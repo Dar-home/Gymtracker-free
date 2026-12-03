@@ -7,7 +7,7 @@
   const S = global.GymStorage;
   const T = global.GymTimers;
   const C = global.GymCoach;
-  const APP_BUILD = "2026-12-03.1";
+  const APP_BUILD = "2026-12-03.2";
 
   let state = null;
   let currentTab = "train";
@@ -1674,72 +1674,6 @@
     return `<span class="badge badge-delta-down">−${formatDec(Math.abs(diff))} kg vs ultimo</span>`;
   }
 
-  function openPlateCalculatorModal(initialWeight) {
-    const startW = S.parseNum(initialWeight) > 0 ? S.parseNum(initialWeight) : 60;
-    const availPlates = [25, 20, 15, 10, 5, 2.5, 1.25];
-
-    function computePlatesHtml(totalKg, barKg) {
-      const total = S.parseNum(totalKg);
-      const bar = S.parseNum(barKg);
-      if (total <= 0) return `<div class="empty-state" style="padding:12px;">Inserisci un peso valido.</div>`;
-      if (total < bar) return `<div style="color:#fde68a; font-size:0.84rem;">Il carico (${formatDec(total)} kg) è inferiore al bilanciere (${formatDec(bar)} kg).</div>`;
-      let perSide = (total - bar) / 2;
-      if (perSide === 0) return `<div style="color:var(--text-muted); font-size:0.85rem;">Solo bilanciere vuoto (${formatDec(bar)} kg), nessun disco da aggiungere.</div>`;
-      const picked = [];
-      for (const p of availPlates) {
-        while (perSide >= p - 0.001) {
-          picked.push(p);
-          perSide = Math.round((perSide - p) * 1000) / 1000;
-        }
-      }
-      const loadedPerSide = picked.reduce((a, b) => a + b, 0);
-      const actualTotal = bar + loadedPerSide * 2;
-      return `
-        <div style="font-size:0.84rem; color:var(--text-muted); margin-bottom:6px;">
-          Per lato: <strong style="color:var(--text);">${formatDec(loadedPerSide)} kg</strong>
-          ${bar > 0 ? ` · Totale reale: <strong style="color:var(--accent);">${formatDec(actualTotal)} kg</strong>` : ""}
-        </div>
-        <div class="plate-chips-row">
-          ${picked.length ? picked.map(p => `<span class="plate-chip">${formatDec(p)} kg</span>`).join("") : `<span style="font-size:0.82rem; color:var(--text-muted);">Nessun disco standard</span>`}
-        </div>
-        ${perSide > 0.01 ? `<div style="font-size:0.76rem; color:#fde68a; margin-top:8px;">Residuo non scomponibile: ${formatDec(perSide)} kg per lato.</div>` : ""}
-      `;
-    }
-
-    openModal({
-      title: "🏋️ Calcolatore Dischi per Lato",
-      bodyHtml: `
-        <div class="form-row-2">
-          <div class="form-group">
-            <label class="form-label" for="mPlateTotal">Carico totale (kg)</label>
-            <input id="mPlateTotal" class="input-field" type="text" inputmode="decimal" value="${esc(weightInputValue(startW))}" />
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="mPlateBar">Bilanciere / Tara</label>
-            <select id="mPlateBar" class="select-field">
-              <option value="20" selected>20 kg (Olimpico)</option>
-              <option value="15">15 kg (Donna/Tecnico)</option>
-              <option value="10">10 kg (EZ / Corto)</option>
-              <option value="0">0 kg (Macchina / Manubri)</option>
-            </select>
-          </div>
-        </div>
-        <div id="mPlateResult" class="goal-desc-box" style="margin-bottom:0;"></div>
-      `,
-      buttons: [{ label: "Chiudi", className: "btn-primary" }]
-    });
-
-    const totIn = document.getElementById("mPlateTotal");
-    const barSel = document.getElementById("mPlateBar");
-    const resEl = document.getElementById("mPlateResult");
-    const refresh = () => {
-      if (resEl) resEl.innerHTML = computePlatesHtml(totIn.value, barSel.value);
-    };
-    totIn.addEventListener("input", refresh);
-    barSel.addEventListener("change", refresh);
-    refresh();
-  }
-
   function updateLiveExerciseAdviceDOM(routine, draft, exId) {
     const listEl = document.getElementById("trainExercisesList");
     if (!listEl || !routine || !draft) return;
@@ -1974,8 +1908,6 @@
         const exStep = S.getExerciseWeightStep(ex);
         const allCardDone = setsData.length > 0 && setsData.every(s => s.done);
         const isCollapsed = collapsedExerciseIds.has(rawEx.id);
-        const firstWorking = setsData.find(s => !s.warmup && S.parseNum(s.weight) > 0);
-        const plateInitW = firstWorking ? S.parseNum(firstWorking.weight) : (ex.defaultWeight || 60);
         const sessMuscleSets = getSessionMusclePlannedSets(routine, draft, ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus));
 
         return `
@@ -1988,7 +1920,6 @@
                   ${allCardDone ? `<span class="badge badge-done-card">✓ Completato</span>` : ""}
                   <span class="badge ${getFocusBadgeClass(ex.focus)}">${esc(ex.focus || "Ipertrofia")}</span>
                   <span class="badge badge-muscle">${esc(ex.muscleGroup || "Altro")}</span>
-                  <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx.id)}" title="Tocca per cambiare di quanti kg salgono + / − su questo esercizio">±${formatDec(exStep)} kg ✎</button>
                   ${renderExerciseDeltaBadge(ex, setsData)}
                 </div>
               </div>
@@ -1996,7 +1927,6 @@
                 ${allCardDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(rawEx.id)}">${isCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
                 <button type="button" class="btn-icon js-temp-swap-ex" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Sostituisci esercizio solo per oggi (macchinario occupato)" aria-label="Sostituisci solo oggi">🔄</button>
                 <button type="button" class="btn-icon ${isLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(rawEx.id)}" data-locked="${isLocked ? "1" : "0"}" title="${isLocked ? "Sblocca esercizio per correggere" : "Blocca dati esercizio"}" aria-label="${isLocked ? "Sblocca" : "Blocca"}">${isLocked ? "🔒" : "🔓"}</button>
-                <button type="button" class="btn-icon js-plate-calc" data-weight="${esc(plateInitW)}" title="Calcolatore dischi bilanciere" aria-label="Calcolatore dischi">🏋️</button>
                 <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><line x1="10" y1="2" x2="14" y2="2"/></svg>
                 </button>
@@ -2018,39 +1948,56 @@
             ` : ""}
 
             <div class="${isCollapsed ? "card-collapsed-body" : ""}">
-              <div class="ex-target-meta">
-                <span>🎯 Target: <strong>${setsData.length} × ${esc(ex.repsTarget)}</strong></span>
-                <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(rawEx.id)}" data-name="${esc(ex.name)}" title="Tocca per cambiare la durata del recupero">
-                  ⏱️ Rec: <strong>${formatRestBadge(ex.restSec)}</strong> ✎
-                </button>
-                ${!ex.note ? `<button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx.id)}">+ Nota</button>` : ""}
+              <!-- ZONA 1: CONTESTO (SOLA LETTURA / STORICO / CONSIGLIO) -->
+              <div class="ex-context-zone">
+                <div class="ex-section-label">
+                  <span>Contesto &amp; Riferimento</span>
+                  <span style="color:var(--text); text-transform:none; letter-spacing:0;">🎯 ${setsData.length} × ${esc(ex.repsTarget)}</span>
+                </div>
+                ${ex.note ? `<div class="ex-note-box"><span>💡 ${esc(ex.note)}</span></div>` : ""}
+                ${renderLastSummaryHtml(ex, isLocked, { sessionMuscleSets: sessMuscleSets, plannedSets: setsData.filter(s => !s.warmup).length || ex.sets, isSuperset: false })}
               </div>
 
-              ${ex.note ? `<div class="ex-note-box editable js-edit-note" data-ex-id="${esc(rawEx.id)}" title="Tocca per modificare la nota"><span>💡 ${esc(ex.note)}</span><span style="opacity:0.75;">✎</span></div>` : ""}
-              ${renderLastSummaryHtml(ex, isLocked, { sessionMuscleSets: sessMuscleSets, plannedSets: setsData.filter(s => !s.warmup).length || ex.sets, isSuperset: false })}
-
-              <div class="${isLocked ? "locked-inputs-area" : ""}">
-                <div class="sets-col-header">
-                  <div title="Tocca il numero per segnare W (riscaldamento)">#</div>
-                  <div>Kg</div>
-                  <div>Reps</div>
-                  <div class="rir-col">RIR</div>
-                  <div>OK</div>
+              <!-- ZONA 2: CAMPI COMPILABILI & PARAMETRI MODIFICABILI -->
+              <div class="ex-editable-zone">
+                <div class="ex-section-label">
+                  <span>Compila Serie &amp; Parametri</span>
+                </div>
+                <div class="ex-params-bar">
+                  <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(rawEx.id)}" data-name="${esc(ex.name)}" title="Tocca per cambiare la durata del recupero">
+                    ⏱️ Rec: <strong>${formatRestBadge(ex.restSec)}</strong> ✎
+                  </button>
+                  <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx.id)}" title="Tocca per cambiare di quanti kg salgono + / − su questo esercizio">
+                    ⚖️ ±${formatDec(exStep)} kg ✎
+                  </button>
+                  <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx.id)}" title="Aggiungi o modifica nota esercizio">
+                    📝 ${ex.note ? "Nota ✎" : "+ Nota"}
+                  </button>
                 </div>
 
-                <div class="sets-list">${setsHtml}</div>
+                <div class="${isLocked ? "locked-inputs-area" : ""}">
+                  <div class="sets-col-header">
+                    <div title="Tocca il numero per segnare W (riscaldamento)">#</div>
+                    <div>Kg</div>
+                    <div>Reps</div>
+                    <div class="rir-col">RIR</div>
+                    <div>OK</div>
+                  </div>
+
+                  <div class="sets-list">${setsHtml}</div>
+                </div>
+
+                <div class="ex-footer-actions">
+                  <div class="set-adjust-group">
+                    <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""}>+ Serie</button>
+                    <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(rawEx.id)}" ${(setsData.length <= 1 || isLocked) ? "disabled" : ""}>- Serie</button>
+                    ${setsData.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm js-copy-w1" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Copia il peso della 1ª serie allenante sulle serie successive">= Peso</button>` : ""}
+                  </div>
+                  <button type="button" class="btn-rest-pill js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
+                </div>
               </div>
 
               <div class="js-live-ex-advice" data-ex-id="${esc(rawEx.id)}" data-lock-targets="${esc(rawEx.id)}" data-prefix="">${renderLiveExerciseAdviceHtml(ex, setsData, "", isLocked, rawEx.id)}</div>
-
-              <div class="ex-footer-actions">
-                <div class="set-adjust-group">
-                  <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""}>+ Serie</button>
-                  <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(rawEx.id)}" ${(setsData.length <= 1 || isLocked) ? "disabled" : ""}>- Serie</button>
-                  ${setsData.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm js-copy-w1" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Copia il peso della 1ª serie allenante sulle serie successive">= Peso</button>` : ""}
-                </div>
-                <button type="button" class="btn-rest-pill js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
-              </div>
             </div>
           </article>
         `;
@@ -2096,7 +2043,7 @@
             <!-- Esercizio A (nessun timer, nessuna spunta singola) -->
             <div class="ss-sub-ex">
               <div class="ss-sub-title">
-                <span><strong>A.</strong> ${esc(ex1.name)}</span>
+                <span class="ss-ex-name"><strong>A.</strong> ${esc(ex1.name)}</span>
                 <span class="orm-live-badge js-ss-orm-a">${formatOrmBadgeContent(ormA, prA)}</span>
               </div>
               <div class="ss-grid-nochk">
@@ -2128,7 +2075,7 @@
             <!-- Esercizio B + UNICA SPUNTA DI CONFERMA DEL GIRO -->
             <div class="ss-sub-ex">
               <div class="ss-sub-title">
-                <span><strong>B.</strong> ${esc(ex2.name)}</span>
+                <span class="ss-ex-name"><strong>B.</strong> ${esc(ex2.name)}</span>
                 <span class="orm-live-badge js-ss-orm-b">${formatOrmBadgeContent(ormB, prB)}</span>
               </div>
               <div class="ss-grid-chk">
@@ -2206,53 +2153,59 @@
 
           <div class="${isSsCollapsed ? "card-collapsed-body" : ""}">
 
-          <div class="ss-meta-box">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.78rem;">
-              <span><strong>A:</strong> ${setsA.length} × ${esc(ex1.repsTarget)}</span>
-              <span style="display:inline-flex; gap:5px; align-items:center; flex-wrap:wrap;">
-                <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx1.id)}" title="Modifica incremento kg per A">${esc(ex1.focus || "Ipertrofia")} · ±${formatDec(stepA)} kg ✎</button>
-                <button type="button" class="btn-rest-pill js-temp-swap-ex" data-ex-id="${esc(rawEx1.id)}" ${ssDisAttr} title="Sostituisci A solo per oggi">🔄 A</button>
-                ${!ex1.note ? `<button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx1.id)}">+ Nota A</button>` : ""}
-              </span>
+          <!-- ZONA 1: CONTESTO SUPERSERIE (SOLA LETTURA / STORICO / CONSIGLI) -->
+          <div class="ex-context-zone">
+            <div class="ex-section-label">
+              <span>Contesto &amp; Riferimento</span>
+              <span style="color:var(--text); text-transform:none; letter-spacing:0;">🎯 A: ${setsA.length}×${esc(ex1.repsTarget)} · B: ${setsB.length}×${esc(ex2.repsTarget)}</span>
             </div>
             ${ex1._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 A solo oggi (al posto di ${esc(ex1._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx1.id)}">Ripristina</button></div>` : ""}
-            ${ex1.note ? `<div class="ex-note-box editable js-edit-note" data-ex-id="${esc(rawEx1.id)}" style="margin-top:4px;"><span>💡 A: ${esc(ex1.note)}</span><span style="opacity:0.75;">✎</span></div>` : ""}
+            ${ex1.note ? `<div class="ex-note-box"><span>💡 A: ${esc(ex1.note)}</span></div>` : ""}
             ${renderLastSummaryHtml(ex1, isSsLocked, { sessionMuscleSets: sessMuscleSetsA, plannedSets: setsA.filter(s => !s.warmup).length || ex1.sets, isSuperset: true })}
 
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.78rem; margin-top:6px;">
-              <span><strong>B:</strong> ${setsB.length} × ${esc(ex2.repsTarget)}</span>
-              <span style="display:inline-flex; gap:5px; align-items:center; flex-wrap:wrap;">
-                <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx2.id)}" title="Modifica incremento kg per B">${esc(ex2.focus || "Ipertrofia")} · ±${formatDec(stepB)} kg ✎</button>
-                <button type="button" class="btn-rest-pill js-temp-swap-ex" data-ex-id="${esc(rawEx2.id)}" ${ssDisAttr} title="Sostituisci B solo per oggi">🔄 B</button>
-                ${!ex2.note ? `<button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx2.id)}">+ Nota B</button>` : ""}
-              </span>
+            <div style="margin-top:8px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.18);">
+              ${ex2._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 B solo oggi (al posto di ${esc(ex2._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx2.id)}">Ripristina</button></div>` : ""}
+              ${ex2.note ? `<div class="ex-note-box"><span>💡 B: ${esc(ex2.note)}</span></div>` : ""}
+              ${renderLastSummaryHtml(ex2, isSsLocked, { sessionMuscleSets: sessMuscleSetsB, plannedSets: setsB.filter(s => !s.warmup).length || ex2.sets, isSuperset: true })}
             </div>
-            ${ex2._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 B solo oggi (al posto di ${esc(ex2._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx2.id)}">Ripristina</button></div>` : ""}
-            ${ex2.note ? `<div class="ex-note-box editable js-edit-note" data-ex-id="${esc(rawEx2.id)}" style="margin-top:4px;"><span>💡 B: ${esc(ex2.note)}</span><span style="opacity:0.75;">✎</span></div>` : ""}
-            ${renderLastSummaryHtml(ex2, isSsLocked, { sessionMuscleSets: sessMuscleSetsB, plannedSets: setsB.filter(s => !s.warmup).length || ex2.sets, isSuperset: true })}
           </div>
 
-          <div class="sets-list ${isSsLocked ? "locked-inputs-area" : ""}">${roundsHtml}${extraHtml}</div>
+          <!-- ZONA 2: PARAMETRI MODIFICABILI & GIRI COMPILABILI -->
+          <div class="ex-editable-zone">
+            <div class="ex-section-label">
+              <span>Compila Giri &amp; Parametri</span>
+            </div>
+            <div class="ex-params-bar">
+              <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(ssLockIds)}" data-name="${esc(sharedLabel)}" title="Tocca per regolare la durata del recupero">
+                ⏱️ Rec: <strong>${formatRestBadge(sharedRestSec)}</strong> ✎
+              </button>
+              <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx1.id)}" title="Modifica incremento kg per A">⚖️ A ±${formatDec(stepA)} kg ✎</button>
+              <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx2.id)}" title="Modifica incremento kg per B">⚖️ B ±${formatDec(stepB)} kg ✎</button>
+              <button type="button" class="btn-rest-pill js-temp-swap-ex" data-ex-id="${esc(rawEx1.id)}" ${ssDisAttr} title="Sostituisci A solo per oggi">🔄 A</button>
+              <button type="button" class="btn-rest-pill js-temp-swap-ex" data-ex-id="${esc(rawEx2.id)}" ${ssDisAttr} title="Sostituisci B solo per oggi">🔄 B</button>
+              <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx1.id)}">📝 Nota A</button>
+              <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx2.id)}">📝 Nota B</button>
+            </div>
+
+            <div class="sets-list ${isSsLocked ? "locked-inputs-area" : ""}">${roundsHtml}${extraHtml}</div>
+
+            <!-- UNICO BLOCCO TIMER & SERIE CONDIVISO IN FONDO -->
+            <div class="ss-shared-footer" style="margin-top:8px;">
+              <div class="ss-shared-timer-row">
+                <button type="button" class="btn btn-secondary btn-sm js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}">⏱️ Avvia recupero ${sharedRestSec}s</button>
+              </div>
+              <div class="ss-footer-btns">
+                <button type="button" class="btn btn-secondary btn-sm js-add-ss-round" data-ex-a="${esc(ex1.id)}" data-ex-b="${esc(ex2.id)}" ${ssDisAttr}>+ Giro</button>
+                <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex1.id)}" ${ssDisAttr}>+1 A</button>
+                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex1.id)}" ${(setsA.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 A</button>
+                <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex2.id)}" ${ssDisAttr}>+1 B</button>
+                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 B</button>
+              </div>
+            </div>
+          </div>
 
           <div class="js-live-ex-advice" data-ex-id="${esc(ex1.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="A. ${esc(ex1.name)}">${renderLiveExerciseAdviceHtml(ex1, setsA, `A. ${ex1.name}`, isSsLocked, ssLockIds)}</div>
           <div class="js-live-ex-advice" data-ex-id="${esc(ex2.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="B. ${esc(ex2.name)}">${renderLiveExerciseAdviceHtml(ex2, setsB, `B. ${ex2.name}`, isSsLocked, ssLockIds)}</div>
-
-          <!-- UNICO BLOCCO TIMER & SERIE CONDIVISO IN FONDO -->
-          <div class="ss-shared-footer">
-            <div class="ss-shared-timer-row">
-              <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(ssLockIds)}" data-name="${esc(sharedLabel)}" title="Tocca per regolare la durata del recupero">
-                ⏱️ Recupero Superserie: ${formatRestBadge(sharedRestSec)} ✎
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}">Avvia ${sharedRestSec}s</button>
-            </div>
-            <div class="ss-footer-btns">
-              <button type="button" class="btn btn-secondary btn-sm js-add-ss-round" data-ex-a="${esc(ex1.id)}" data-ex-b="${esc(ex2.id)}" ${ssDisAttr}>+ Giro</button>
-              <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex1.id)}" ${ssDisAttr}>+1 A</button>
-              <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex1.id)}" ${(setsA.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 A</button>
-              <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex2.id)}" ${ssDisAttr}>+1 B</button>
-              <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 B</button>
-            </div>
-          </div>
           </div>
         </article>
       `;
@@ -2478,10 +2431,6 @@
         inp.value = weightInputValue(next);
         inp.dispatchEvent(new Event("input", { bubbles: true }));
       });
-    });
-
-    listEl.querySelectorAll(".js-plate-calc").forEach(btn => {
-      btn.addEventListener("click", () => openPlateCalculatorModal(btn.dataset.weight));
     });
 
     listEl.querySelectorAll(".js-toggle-collapse").forEach(btn => {
@@ -4312,7 +4261,7 @@
       contentEl.innerHTML = `
         <div class="card empty-state">
           Nessun dato di progressione ancora salvato.<br/>
-          Completa e salva il tuo primo allenamento nella tab <strong>Allena</strong> per sbloccare grafici e record personali (PR).
+          Completa e salva il tuo primo allenamento nella tab <strong>Allenamento</strong> per sbloccare grafici e record personali (PR).
         </div>
       `;
       return;
@@ -4768,7 +4717,7 @@
     persist();
     renderRecoveryBanner();
     switchTab("train");
-    showToast(`Seduta del ${formatDateIT(sess.dateISO)} riaperta in Allena!`, "success");
+    showToast(`Seduta del ${formatDateIT(sess.dateISO)} riaperta in Allenamento!`, "success");
     return true;
   }
 
@@ -4789,7 +4738,7 @@
       title: `Riapri Seduta · ${formatDateIT(sess.dateISO)}`,
       bodyHtml: `
         <p style="margin:0; color:var(--text-muted); font-size:0.9rem;">
-          Vuoi riaprire <strong>${esc(sess.routineName)}</strong> in <strong>Allena</strong> con le serie già svolte spuntate, per continuare ad aggiungere serie o esercizi mancanti?
+          Vuoi riaprire <strong>${esc(sess.routineName)}</strong> in <strong>Allenamento</strong> con le serie già svolte spuntate, per continuare ad aggiungere serie o esercizi mancanti?
         </p>
         <p style="margin:8px 0 0; color:var(--text-muted); font-size:0.82rem;">
           Quando salverai potrai scegliere se aggiornare questa seduta oppure salvarla come nuova.
@@ -4799,7 +4748,7 @@
       buttons: [
         { label: "Annulla", className: "btn-secondary" },
         {
-          label: "Riapri in Allena",
+          label: "Riapri in Allenamento",
           className: "btn-primary",
           onClick: () => reopenHistorySession(sess)
         }
@@ -4810,6 +4759,107 @@
   /* ========================================================================
      SEZIONE CALENDARIO ALLENAMENTI
      ======================================================================== */
+  function openCalendarYearMonthPickerModal(byDate) {
+    const nowYear = new Date().getFullYear();
+    const yearCounts = new Map();
+    const monthCounts = new Map();
+
+    for (const [dateKey, list] of byDate.entries()) {
+      const y = parseInt(dateKey.slice(0, 4), 10);
+      const m = parseInt(dateKey.slice(5, 7), 10) - 1;
+      if (!Number.isNaN(y)) {
+        yearCounts.set(y, (yearCounts.get(y) || 0) + list.length);
+        const mk = `${y}-${m}`;
+        monthCounts.set(mk, (monthCounts.get(mk) || 0) + list.length);
+      }
+    }
+
+    const minHistYear = yearCounts.size ? Math.min(...yearCounts.keys()) : nowYear;
+    const startYear = Math.min(minHistYear, nowYear - 5, calendarYear - 2);
+    const endYear = Math.max(nowYear, calendarYear);
+    const years = [];
+    for (let y = endYear; y >= startYear; y--) years.push(y);
+
+    const monthNames = [
+      "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
+      "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"
+    ];
+
+    function showYearsStep() {
+      openModal({
+        title: "📅 Seleziona Anno",
+        bodyHtml: `
+          <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);">
+            Scegli un anno per saltare subito al mese desiderato senza scorrere tutto il calendario.
+          </p>
+          <div class="cal-picker-grid">
+            ${years.map(y => {
+              const cnt = yearCounts.get(y) || 0;
+              return `
+                <button type="button" class="cal-picker-card ${y === calendarYear ? "is-current" : ""} ${cnt > 0 ? "has-data" : ""} js-cal-pick-year" data-year="${y}">
+                  <span class="cal-picker-main">${y}</span>
+                  <span class="cal-picker-sub">${cnt > 0 ? `${cnt} ${cnt === 1 ? "seduta" : "sedute"}` : "0 sedute"}</span>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        `,
+        buttons: [{ label: "Chiudi", className: "btn-secondary" }]
+      });
+
+      document.querySelectorAll(".js-cal-pick-year").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const pickedYear = parseInt(btn.dataset.year, 10);
+          if (!Number.isNaN(pickedYear)) showMonthsStep(pickedYear);
+        });
+      });
+    }
+
+    function showMonthsStep(targetYear) {
+      openModal({
+        title: `📅 Scegli Mese · ${targetYear}`,
+        bodyHtml: `
+          <div class="cal-picker-grid">
+            ${monthNames.map((mName, mIdx) => {
+              const cnt = monthCounts.get(`${targetYear}-${mIdx}`) || 0;
+              const isCurr = targetYear === calendarYear && mIdx === calendarMonth;
+              return `
+                <button type="button" class="cal-picker-card ${isCurr ? "is-current" : ""} ${cnt > 0 ? "has-data" : ""} js-cal-pick-month" data-month="${mIdx}">
+                  <span class="cal-picker-main">${mName.slice(0, 3)}</span>
+                  <span class="cal-picker-sub">${cnt > 0 ? `${cnt} ${cnt === 1 ? "sed." : "sed."}` : "—"}</span>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        `,
+        buttons: [
+          { label: "← Anni", className: "btn-secondary", onClick: () => { showYearsStep(); return true; } },
+          { label: "Chiudi", className: "btn-secondary" }
+        ]
+      });
+
+      document.querySelectorAll(".js-cal-pick-month").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const pickedMonth = parseInt(btn.dataset.month, 10);
+          if (Number.isNaN(pickedMonth)) return;
+          calendarYear = targetYear;
+          calendarMonth = pickedMonth;
+          const prefix = `${targetYear}-${String(pickedMonth + 1).padStart(2, "0")}-`;
+          const matchingKeys = Array.from(byDate.keys()).filter(k => k.startsWith(prefix)).sort();
+          if (matchingKeys.length) {
+            selectedCalendarDateKey = matchingKeys[matchingKeys.length - 1];
+          } else {
+            selectedCalendarDateKey = `${prefix}01`;
+          }
+          closeModal();
+          renderCalendarView();
+        });
+      });
+    }
+
+    showYearsStep();
+  }
+
   function renderCalendarView() {
     const headerCard = document.getElementById("calendarHeaderCard");
     const gridCard = document.getElementById("calendarGridCard");
@@ -4847,7 +4897,7 @@
       <div class="card">
         <div class="cal-header">
           <button type="button" id="calPrevMonth" class="btn-icon" aria-label="Mese precedente">◀</button>
-          <div class="cal-month-title">${esc(monthLabel)}</div>
+          <button type="button" id="calMonthPickerBtn" class="cal-month-btn" title="Tocca per scegliere anno e mese">${esc(monthLabel)} <span style="font-size:0.76rem; opacity:0.8;">▾</span></button>
           <div class="cal-nav-group">
             <button type="button" id="calTodayBtn" class="btn btn-secondary btn-sm">Oggi</button>
             <button type="button" id="calNextMonth" class="btn-icon" aria-label="Mese successivo">▶</button>
@@ -4909,6 +4959,10 @@
       </div>
     `;
 
+    const monthPickerBtn = document.getElementById("calMonthPickerBtn");
+    if (monthPickerBtn) {
+      monthPickerBtn.addEventListener("click", () => openCalendarYearMonthPickerModal(byDate));
+    }
     document.getElementById("calPrevMonth").addEventListener("click", () => {
       calendarMonth--;
       if (calendarMonth < 0) { calendarMonth = 11; calendarYear--; }
@@ -5108,7 +5162,7 @@
 
           <div style="margin-top:12px; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px;">
             <button type="button" class="btn btn-primary btn-sm js-reopen-sess" data-sid="${esc(sess.id)}">
-              Riapri in Allena
+              Riapri in Allenamento
             </button>
             <button type="button" class="btn btn-secondary btn-sm js-edit-sess" data-sid="${esc(sess.id)}">
               Modifica seduta
