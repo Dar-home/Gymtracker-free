@@ -16,6 +16,7 @@
        DESIGN TOKENS & RESET — TEMA PREMIUM OLED SCURO AD ALTO CONTRASTO
        ========================================================================== */
     :root {
+      color-scheme: dark;
       --bg: #050a14;
       --bg-elevated: #0a1224;
       --surface: #0d172a;
@@ -184,6 +185,9 @@
     .main-content {
       padding: 14px 14px 28px;
       flex: 1;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
     }
 
     .view-section {
@@ -313,6 +317,10 @@
       border-radius: 20px;
       padding: 15px;
       margin-bottom: 14px;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      overflow-x: clip;
       box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     }
 
@@ -427,15 +435,35 @@
 
     .input-field, .select-field, .textarea-field {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       min-height: 44px;
       padding: 10px 12px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border-light);
-      background: var(--surface-2);
+      background-color: var(--surface-2);
       color: var(--text);
       font-size: 16px;
       outline: none;
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .select-field {
+      -webkit-appearance: none;
+      appearance: none;
+      padding-right: 34px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a9c9' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 15px 15px;
+    }
+
+    select option {
+      background-color: #0d172a;
+      color: #f8fafc;
     }
 
     .input-field:focus, .select-field:focus, .textarea-field:focus {
@@ -449,7 +477,7 @@
       line-height: 1.45;
     }
 
-    .form-group { margin-bottom: 12px; }
+    .form-group { margin-bottom: 12px; min-width: 0; }
 
     .form-label {
       display: block;
@@ -461,9 +489,10 @@
 
     .form-row-2 {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 10px;
     }
+    .form-row-2 > * { min-width: 0; }
 
     .checkbox-inline {
       display: flex;
@@ -1129,6 +1158,9 @@
     .ex-advice-box {
       flex-direction: column;
       align-items: stretch;
+      max-width: 100%;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .ex-advice-top {
@@ -1136,6 +1168,7 @@
       justify-content: space-between;
       align-items: flex-start;
       gap: 8px;
+      min-width: 0;
     }
 
     .ex-advice-method-pill {
@@ -1159,6 +1192,7 @@
       font-size: 0.72rem;
       opacity: 0.94;
       line-height: 1.35;
+      overflow-wrap: anywhere;
     }
 
     .ex-advice-actions-row {
@@ -1167,10 +1201,13 @@
       gap: 6px;
       margin-top: 7px;
       align-items: center;
+      max-width: 100%;
+      min-width: 0;
     }
 
     .btn-coach-act {
       min-height: 32px;
+      max-width: 100%;
       padding: 5px 10px;
       border-radius: 8px;
       font-size: 0.74rem;
@@ -1181,6 +1218,10 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      white-space: normal;
+      text-align: left;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
     }
     .btn-coach-act:active { transform: scale(0.96); }
     .btn-coach-act:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -1202,6 +1243,7 @@
 
     .ex-reasoning-toggle {
       margin-left: auto;
+      flex-shrink: 0;
       font-size: 0.72rem;
       font-weight: 800;
       padding: 5px 10px;
@@ -1212,6 +1254,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      white-space: nowrap;
       transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
     }
     .ex-reasoning-toggle:active { transform: scale(0.96); }
@@ -1231,6 +1274,9 @@
 
     .ex-reasoning-panel {
       display: none;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
       margin-top: 8px;
       padding: 10px 11px;
       border-radius: 11px;
@@ -1238,6 +1284,8 @@
       border: 1px solid var(--border);
       font-size: 0.74rem;
       color: var(--text-muted);
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .ex-reasoning-panel.open {
       display: block;
@@ -1308,7 +1356,7 @@
     }
     body.hide-rir .sets-col-header,
     body.hide-rir .set-main-grid {
-      grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, 1fr) 44px;
+      grid-template-columns: 24px minmax(0, 1.32fr) minmax(0, 1fr) 44px;
     }
     body.hide-rir .ss-grid-nochk {
       grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
@@ -1363,12 +1411,15 @@
 
     .ex-live-advice {
       margin-top: 8px;
-      padding: 8px 10px;
-      border-radius: 10px;
+      padding: 10px 11px;
+      border-radius: 13px;
       font-size: 0.77rem;
-      line-height: 1.35;
+      line-height: 1.38;
       border: 1px solid var(--border);
       background: rgba(10, 14, 22, 0.55);
+      max-width: 100%;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .ex-live-advice.advice-increase {
@@ -1670,13 +1721,19 @@
       color: #86efac;
     }
 
+    .set-main-grid > * {
+      min-width: 0;
+    }
+
     .set-input, .set-select {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       min-height: 44px;
       padding: 6px 4px;
       border-radius: 9px;
       border: 1px solid var(--border-light);
-      background: var(--bg);
+      background-color: var(--bg);
       color: var(--text);
       text-align: center;
       font-size: 16px;
@@ -1686,8 +1743,17 @@
     }
 
     .set-select {
-      font-size: 14px;
+      -webkit-appearance: none;
+      appearance: none;
+      font-size: 13.5px;
       padding: 6px 2px;
+      border-radius: 999px;
+      border-color: rgba(56, 189, 248, 0.24);
+      background-color: rgba(5, 10, 20, 0.72);
+      text-align: center;
+      text-align-last: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .set-input:focus, .set-select:focus {
@@ -2374,11 +2440,12 @@
 
     .edit-sess-set-row {
       display: grid;
-      grid-template-columns: 24px 1fr 1fr 64px;
+      grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) 58px;
       gap: 6px;
       align-items: center;
       margin-top: 6px;
     }
+    .edit-sess-set-row > * { min-width: 0; }
 
     /* ==========================================================================
        SEZIONE 4: DATI & IMPOSTAZIONI
@@ -2390,6 +2457,15 @@
       gap: 12px;
       padding: 12px 0;
       border-bottom: 1px solid var(--border);
+      min-width: 0;
+    }
+    .toggle-row > div:first-child {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .toggle-row > .select-field {
+      flex: 0 0 auto;
+      max-width: 46%;
     }
     .toggle-row:last-child { border-bottom: none; padding-bottom: 4px; }
 
@@ -2905,6 +2981,105 @@
     }
     .cal-month-btn:active { transform: scale(0.96); }
 
+    .picker-trigger-btn {
+      width: 100%;
+      max-width: 100%;
+      min-height: 46px;
+      padding: 10px 14px;
+      border-radius: 13px;
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      background: linear-gradient(180deg, rgba(18, 31, 56, 0.9), rgba(10, 19, 36, 0.95));
+      color: var(--text);
+      font-size: 0.92rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      transition: border-color 0.14s ease, transform 0.1s ease;
+    }
+    .picker-trigger-btn:active { transform: scale(0.985); border-color: var(--accent); }
+    .picker-trigger-text {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .picker-trigger-chevron {
+      flex-shrink: 0;
+      color: var(--accent);
+      font-size: 0.9rem;
+    }
+
+    .picker-list {
+      max-height: 52vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .picker-option-btn {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(6, 11, 22, 0.72);
+      border: 1px solid var(--border);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .picker-option-btn:active { transform: scale(0.985); }
+    .picker-option-btn.selected {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+    .picker-option-btn.is-empty-hist {
+      opacity: 0.72;
+    }
+    .picker-option-main {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .picker-option-name {
+      font-size: 0.86rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .picker-option-sub {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+    .picker-option-badge {
+      flex-shrink: 0;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 800;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #7dd3fc;
+      white-space: nowrap;
+    }
+    .picker-option-btn.is-empty-hist .picker-option-badge {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: var(--border);
+      color: var(--text-dim);
+    }
+
     .cal-picker-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -3090,8 +3265,12 @@
         <div class="card">
           <h2 class="section-heading">Analisi per Esercizio</h2>
           <p class="section-subtitle" style="margin-bottom:10px;">Monitora l'andamento di 1RM stimato, carico massimo e volume nel tempo.</p>
-          <label for="progressExerciseSelect" class="form-label">Seleziona esercizio dallo storico</label>
-          <select id="progressExerciseSelect" class="select-field"></select>
+          <label for="btnPickProgressExercise" class="form-label">Seleziona esercizio</label>
+          <button id="btnPickProgressExercise" class="picker-trigger-btn" type="button" aria-haspopup="dialog">
+            <span id="progressExerciseBtnText" class="picker-trigger-text">Nessun esercizio nello storico</span>
+            <span class="picker-trigger-chevron">▾</span>
+          </button>
+          <select id="progressExerciseSelect" class="select-field" style="display:none;" aria-hidden="true"></select>
 
           <div id="metricTabsContainer" class="metric-tabs" role="tablist">
             <button class="metric-tab-btn active" data-metric="orm" type="button">1RM Stimato (kg)</button>

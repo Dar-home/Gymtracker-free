@@ -133,6 +133,30 @@
     return fallbackISO || new Date().toISOString();
   }
 
+  function splitDateAndTimeLocal(isoStr) {
+    const d = isoStr ? new Date(isoStr) : new Date();
+    const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+    const yyyy = safe.getFullYear();
+    const mm = String(safe.getMonth() + 1).padStart(2, "0");
+    const dd = String(safe.getDate()).padStart(2, "0");
+    const hh = String(safe.getHours()).padStart(2, "0");
+    const min = String(safe.getMinutes()).padStart(2, "0");
+    return { date: `${yyyy}-${mm}-${dd}`, time: `${hh}:${min}` };
+  }
+
+  function combineDateAndTimeToISO(dateStr, timeStr, fallbackISO) {
+    const dPart = String(dateStr || "").trim();
+    const tPart = String(timeStr || "").trim() || "12:00";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dPart)) {
+      const normalizedTime = /^\d{2}:\d{2}/.test(tPart) ? tPart.slice(0, 5) : "12:00";
+      const parsed = new Date(`${dPart}T${normalizedTime}`);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    }
+    return fallbackISO || new Date().toISOString();
+  }
+
   function getFocusBadgeClass(focus) {
     const f = String(focus || "").toLowerCase();
     if (f.includes("forza")) return "badge-forza";
@@ -2743,9 +2767,9 @@
           reasonBtn.setAttribute("aria-expanded", opened ? "true" : "false");
           const labelSpan = reasonBtn.querySelector("span");
           if (labelSpan) {
-            labelSpan.textContent = opened ? "🧠 Nascondi spiegazione" : "🧠 Spiegazione";
+            labelSpan.textContent = opened ? "🧠 Chiudi" : "🧠 Spiegazione";
           } else {
-            reasonBtn.textContent = opened ? "🧠 Nascondi spiegazione ▴" : "🧠 Spiegazione ▾";
+            reasonBtn.textContent = opened ? "🧠 Chiudi ▴" : "🧠 Spiegazione ▾";
           }
         }
         return;
@@ -2944,7 +2968,7 @@
     const initialDurationSec = T.getSessionElapsedSec();
     const initH = Math.floor(initialDurationSec / 3600);
     const initM = Math.floor((initialDurationSec % 3600) / 60);
-    const defaultDateVal = toDatetimeLocalValue(
+    const defaultDt = splitDateAndTimeLocal(
       resumedTarget ? (draft.resumedFromDateISO || resumedTarget.dateISO) : new Date().toISOString()
     );
     const prHtml = newPrItems.length > 0 ? `
@@ -2963,7 +2987,11 @@
       const fallbackISO = (saveMode === "update" && resumedTarget)
         ? resumedTarget.dateISO
         : new Date().toISOString();
-      const dateISO = parseDatetimeLocalToISO(document.getElementById("mSaveDateTime").value, fallbackISO);
+      const dateISO = combineDateAndTimeToISO(
+        document.getElementById("mSaveDate").value,
+        document.getElementById("mSaveTime").value,
+        fallbackISO
+      );
       if (draft.pendingDefaultWeight) {
         routine.exercises.forEach(ex => {
           if (draft.tempSwaps && draft.tempSwaps[ex.id]) return;
@@ -3061,9 +3089,15 @@
           <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="90">1h 30m</button>
           <button type="button" class="duration-chip-btn js-save-dur-chip" data-min="120">2h</button>
         </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label class="form-label" for="mSaveDateTime">Data e ora fine seduta</label>
-          <input id="mSaveDateTime" class="input-field" type="datetime-local" value="${esc(defaultDateVal)}" />
+        <div class="form-row-2" style="margin-bottom:0;">
+          <div>
+            <label class="form-label" for="mSaveDate">📅 Data seduta</label>
+            <input id="mSaveDate" class="input-field" type="date" value="${esc(defaultDt.date)}" />
+          </div>
+          <div>
+            <label class="form-label" for="mSaveTime">🕒 Ora fine seduta</label>
+            <input id="mSaveTime" class="input-field" type="time" value="${esc(defaultDt.time)}" />
+          </div>
         </div>
       `,
       buttons: modalButtons
@@ -4404,25 +4438,142 @@
     renderProgressSessionsHistory();
   }
 
+  let cachedProgressPickerItems = [];
+
+  function openProgressExercisePickerModal(items) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      showToast("Nessun esercizio disponibile nello storico o nelle schede");
+      return;
+    }
+
+    const renderListHtml = query => {
+      const q = S.normalizeName(query || "");
+      const filtered = q
+        ? list.filter(it => S.normalizeName(it.name).includes(q) || S.normalizeName(it.muscleGroup || "").includes(q))
+        : list;
+      if (!filtered.length) {
+        return `<div class="empty-state" style="padding:18px 8px;">Nessun esercizio trovato per "${esc(query)}".</div>`;
+      }
+      return filtered.map(it => {
+        const isSel = it.key === selectedProgressKey;
+        const badgeTxt = it.sessionCount > 0
+          ? `${it.sessionCount} ${it.sessionCount === 1 ? "seduta" : "sedute"}`
+          : "0 sedute";
+        return `
+          <button type="button" class="picker-option-btn ${isSel ? "selected" : ""} ${it.sessionCount === 0 ? "is-empty-hist" : ""} js-pick-prog-ex" data-key="${esc(it.key)}">
+            <div class="picker-option-main">
+              <div class="picker-option-name">${esc(it.name)}</div>
+              <div class="picker-option-sub">${esc(it.muscleGroup || "Altro")}${it.sessionCount === 0 ? " · presente in scheda" : ""}</div>
+            </div>
+            <span class="picker-option-badge">${isSel ? "✓ " : ""}${badgeTxt}</span>
+          </button>
+        `;
+      }).join("");
+    };
+
+    openModal({
+      title: "📈 Seleziona Esercizio",
+      bodyHtml: `
+        <div class="form-group" style="margin-bottom:10px;">
+          <input id="mProgExSearch" class="input-field" type="search" placeholder="🔍 Cerca esercizio o muscolo (es. Leg Press, Chest...)" />
+        </div>
+        <div id="mProgExList" class="picker-list">
+          ${renderListHtml("")}
+        </div>
+      `,
+      buttons: [{ label: "Chiudi", className: "btn-secondary" }]
+    });
+
+    const listEl = document.getElementById("mProgExList");
+    const searchEl = document.getElementById("mProgExSearch");
+    const bindClicks = () => {
+      if (!listEl) return;
+      listEl.querySelectorAll(".js-pick-prog-ex").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selectedProgressKey = btn.dataset.key || "";
+          closeModal();
+          renderProgressExerciseAnalysis();
+        });
+      });
+    };
+    bindClicks();
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        if (listEl) {
+          listEl.innerHTML = renderListHtml(searchEl.value);
+          bindClicks();
+        }
+      });
+    }
+  }
+
   function renderProgressExerciseAnalysis() {
     const selectEl = document.getElementById("progressExerciseSelect");
+    const btnTextEl = document.getElementById("progressExerciseBtnText");
     const contentEl = document.getElementById("progressExerciseContent");
     const metricTabs = document.getElementById("metricTabsContainer");
 
+    // Raggruppa per nome normalizzato così nessuna collisione di catalogId nasconde esercizi
     const itemMap = new Map();
+    const catIdToNames = new Map();
+
     state.history.forEach(sess => {
+      const seenInSess = new Set();
       (sess.exercises || []).forEach(ex => {
-        const key = ex.catalogId ? `id:${ex.catalogId}` : `name:${S.normalizeName(ex.name)}`;
+        const normName = S.normalizeName(ex.name);
+        if (!normName) return;
+        const key = `name:${normName}`;
+        if (ex.catalogId) {
+          if (!catIdToNames.has(ex.catalogId)) catIdToNames.set(ex.catalogId, new Set());
+          catIdToNames.get(ex.catalogId).add(normName);
+        }
         if (!itemMap.has(key)) {
-          itemMap.set(key, { key, catalogId: ex.catalogId || null, name: ex.name });
+          itemMap.set(key, {
+            key,
+            catalogId: ex.catalogId || null,
+            name: ex.name,
+            muscleGroup: ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus),
+            sessionCount: 0
+          });
+        }
+        const entry = itemMap.get(key);
+        if (!entry.catalogId && ex.catalogId) entry.catalogId = ex.catalogId;
+        if (!seenInSess.has(key)) {
+          entry.sessionCount += 1;
+          seenInSess.add(key);
         }
       });
     });
 
-    const loggedItems = Array.from(itemMap.values()).sort((a, b) => a.name.localeCompare(b.name, "it"));
+    // Includi anche gli esercizi presenti nelle schede attive (con 0 sedute) per trasparenza completa
+    (state.routines || []).forEach(r => {
+      (r.exercises || []).forEach(ex => {
+        const normName = S.normalizeName(ex.name);
+        if (!normName) return;
+        const key = `name:${normName}`;
+        if (!itemMap.has(key)) {
+          itemMap.set(key, {
+            key,
+            catalogId: ex.catalogId || null,
+            name: ex.name,
+            muscleGroup: ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus),
+            sessionCount: 0
+          });
+        }
+      });
+    });
 
-    if (!loggedItems.length) {
+    const allItems = Array.from(itemMap.values()).sort((a, b) => {
+      if ((b.sessionCount > 0) !== (a.sessionCount > 0)) return b.sessionCount > 0 ? 1 : -1;
+      return a.name.localeCompare(b.name, "it");
+    });
+    cachedProgressPickerItems = allItems;
+
+    const hasAnyLogged = allItems.some(it => it.sessionCount > 0);
+    if (!allItems.length) {
       selectEl.innerHTML = `<option value="">Nessun esercizio nello storico</option>`;
+      if (btnTextEl) btnTextEl.textContent = "Nessun esercizio disponibile";
       metricTabs.style.opacity = "0.5";
       contentEl.innerHTML = `
         <div class="card empty-state">
@@ -4433,25 +4584,40 @@
       return;
     }
 
-    metricTabs.style.opacity = "1";
+    metricTabs.style.opacity = hasAnyLogged ? "1" : "0.5";
 
-    if (!selectedProgressKey || !loggedItems.some(it => it.key === selectedProgressKey)) {
-      selectedProgressKey = loggedItems[0].key;
+    if (!selectedProgressKey || !allItems.some(it => it.key === selectedProgressKey)) {
+      const firstLogged = allItems.find(it => it.sessionCount > 0) || allItems[0];
+      selectedProgressKey = firstLogged.key;
     }
 
-    selectEl.innerHTML = loggedItems.map(it =>
+    selectEl.innerHTML = allItems.map(it =>
       `<option value="${esc(it.key)}" ${it.key === selectedProgressKey ? "selected" : ""}>${esc(it.name)}</option>`
     ).join("");
 
-    const selectedItem = loggedItems.find(it => it.key === selectedProgressKey) || loggedItems[0];
+    const selectedItem = allItems.find(it => it.key === selectedProgressKey) || allItems[0];
+    if (btnTextEl) {
+      const cntTxt = selectedItem.sessionCount > 0
+        ? ` · ${selectedItem.sessionCount} ${selectedItem.sessionCount === 1 ? "seduta" : "sedute"}`
+        : " · 0 sedute";
+      btnTextEl.textContent = `${selectedItem.name.toUpperCase()}${cntTxt}`;
+    }
+
+    const canMatchByCatId = Boolean(
+      selectedItem.catalogId &&
+      catIdToNames.has(selectedItem.catalogId) &&
+      catIdToNames.get(selectedItem.catalogId).size === 1
+    );
+
     const entries = [];
     const sortedAsc = getSortedHistoryDesc().slice().reverse();
 
     for (const sess of sortedAsc) {
       const ex = (sess.exercises || []).find(e => {
         if (!e.sets || !e.sets.length) return false;
-        if (selectedItem.catalogId && e.catalogId) return e.catalogId === selectedItem.catalogId;
-        return S.normalizeName(e.name) === S.normalizeName(selectedItem.name);
+        if (S.normalizeName(e.name) === S.normalizeName(selectedItem.name)) return true;
+        if (canMatchByCatId && e.catalogId && e.catalogId === selectedItem.catalogId) return true;
+        return false;
       });
       if (ex) {
         const workingSets = ex.sets.filter(s => !s.warmup);
@@ -4483,7 +4649,7 @@
     }
 
     if (!entries.length) {
-      contentEl.innerHTML = `<div class="card empty-state">Nessuna serie allenante registrata per questo esercizio (solo serie di riscaldamento).</div>`;
+      contentEl.innerHTML = `<div class="card empty-state">Nessuna serie allenante ancora salvata per <strong>${esc(selectedItem.name)}</strong>.<br/>Completa e salva una seduta con questo esercizio per vedere il grafico.</div>`;
       return;
     }
 
@@ -4631,7 +4797,7 @@
     const durSec = Math.max(0, parseInt(sess.durationSec, 10) || 0);
     const durH = Math.floor(durSec / 3600);
     const durM = Math.floor((durSec % 3600) / 60);
-    const dtVal = toDatetimeLocalValue(sess.dateISO);
+    const dtParts = splitDateAndTimeLocal(sess.dateISO);
 
     const exercisesHtml = (sess.exercises || []).map((ex, exIdx) => `
       <div class="edit-sess-ex-box">
@@ -4654,9 +4820,15 @@
     openModal({
       title: `Modifica Seduta · ${formatDateIT(sess.dateISO)}`,
       bodyHtml: `
-        <div class="form-group">
-          <label class="form-label" for="mSessDateTime">Data e orario seduta</label>
-          <input id="mSessDateTime" class="input-field" type="datetime-local" value="${esc(dtVal)}" />
+        <div class="form-row-2" style="margin-bottom:10px;">
+          <div>
+            <label class="form-label" for="mSessDate">📅 Data seduta</label>
+            <input id="mSessDate" class="input-field" type="date" value="${esc(dtParts.date)}" />
+          </div>
+          <div>
+            <label class="form-label" for="mSessTime">🕒 Ora seduta</label>
+            <input id="mSessTime" class="input-field" type="time" value="${esc(dtParts.time)}" />
+          </div>
         </div>
         <div class="form-row-2" style="margin-bottom:8px;">
           <div>
@@ -4687,7 +4859,11 @@
           label: "Salva Modifiche",
           className: "btn-success",
           onClick: () => {
-            sess.dateISO = parseDatetimeLocalToISO(document.getElementById("mSessDateTime").value, sess.dateISO);
+            sess.dateISO = combineDateAndTimeToISO(
+              document.getElementById("mSessDate").value,
+              document.getElementById("mSessTime").value,
+              sess.dateISO
+            );
             const hVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSessDurH").value)));
             const mVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSessDurM").value)));
             sess.durationSec = hVal * 3600 + mVal * 60;
@@ -6250,6 +6426,12 @@
     if (catBtn) catBtn.addEventListener("click", openCatalogManagerModal);
 
     // Tab Progressioni
+    const pickProgExBtn = document.getElementById("btnPickProgressExercise");
+    if (pickProgExBtn) {
+      pickProgExBtn.addEventListener("click", () => {
+        openProgressExercisePickerModal(cachedProgressPickerItems);
+      });
+    }
     document.getElementById("progressExerciseSelect").addEventListener("change", e => {
       selectedProgressKey = e.target.value;
       renderProgressExerciseAnalysis();
