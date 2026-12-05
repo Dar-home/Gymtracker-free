@@ -7,7 +7,8 @@
   const S = global.GymStorage;
   const T = global.GymTimers;
   const C = global.GymCoach;
-  const APP_BUILD = "2026-12-05.1";
+  const PT = global.GymTrainer || null;
+  const APP_BUILD = "2026-12-05.2";
 
   let state = null;
   let currentTab = "train";
@@ -290,6 +291,43 @@
     if (!state.routines.some(r => r.id === state.manageRoutineId)) {
       state.manageRoutineId = state.routines[0] ? state.routines[0].id : null;
     }
+    if (state.prefs && Array.isArray(state.prefs.routineCycleIds)) {
+      state.prefs.routineCycleIds = state.prefs.routineCycleIds.filter(
+        (id, idx, arr) => state.routines.some(r => r.id === id) && arr.indexOf(id) === idx
+      );
+    }
+  }
+
+  function getValidCycleIds() {
+    if (!state || !state.prefs || !Array.isArray(state.prefs.routineCycleIds)) return [];
+    return state.prefs.routineCycleIds.filter(
+      (id, idx, arr) => state.routines.some(r => r.id === id) && arr.indexOf(id) === idx
+    );
+  }
+
+  function getNextRoutineIdInCycle(completedRoutineId) {
+    if (!state || !state.prefs || !state.prefs.routineCycleEnabled) return null;
+    const cycle = getValidCycleIds();
+    if (cycle.length < 2) return null;
+    const idx = cycle.indexOf(completedRoutineId);
+    if (idx === -1) return null;
+    return cycle[(idx + 1) % cycle.length];
+  }
+
+  function getCycleInfoForRoutine(routineId) {
+    if (!state || !state.prefs || !state.prefs.routineCycleEnabled) return null;
+    const cycle = getValidCycleIds();
+    if (cycle.length < 2) return null;
+    const idx = cycle.indexOf(routineId);
+    if (idx === -1) return null;
+    const nextId = cycle[(idx + 1) % cycle.length];
+    const nextR = state.routines.find(r => r.id === nextId);
+    return {
+      pos: idx + 1,
+      total: cycle.length,
+      nextId,
+      nextName: nextR ? nextR.name : ""
+    };
   }
 
   function showToast(msg, type, durationMs) {
@@ -335,6 +373,368 @@
     const backdrop = document.getElementById("modalBackdrop");
     backdrop.classList.remove("open");
     backdrop.setAttribute("aria-hidden", "true");
+  }
+
+  /* ========================================================================
+     PICKER IN-APP UNIVERSALI (<select>, RIR, DATA E ORA — ZERO POPUP NATIVI)
+     ======================================================================== */
+  function openPickerSheet(title, bodyHtml) {
+    const backdrop = document.getElementById("pickerBackdrop");
+    if (!backdrop) return;
+    document.getElementById("pickerTitle").textContent = title || "Seleziona";
+    document.getElementById("pickerBody").innerHTML = bodyHtml || "";
+    backdrop.classList.add("open");
+    backdrop.setAttribute("aria-hidden", "false");
+  }
+
+  function closePickerSheet() {
+    const backdrop = document.getElementById("pickerBackdrop");
+    if (!backdrop) return;
+    backdrop.classList.remove("open");
+    backdrop.setAttribute("aria-hidden", "true");
+  }
+
+  function formatDateButtonLabel(dateStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return "Scegli data";
+    const [y, m, d] = dateStr.split("-").map(n => parseInt(n, 10));
+    const dt = new Date(y, m - 1, d);
+    if (Number.isNaN(dt.getTime())) return dateStr;
+    try {
+      const txt = dt.toLocaleDateString("it-IT", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+      return txt.charAt(0).toUpperCase() + txt.slice(1);
+    } catch {
+      return dateStr;
+    }
+  }
+
+  function getSelectLabelText(selectEl) {
+    if (!selectEl) return "Seleziona";
+    if (selectEl.classList.contains("set-select")) return "Seleziona RIR (margine)";
+    if (selectEl.id) {
+      const lbl = document.querySelector(`label[for="${selectEl.id}"]`);
+      if (lbl && lbl.textContent.trim()) return lbl.textContent.trim();
+    }
+    const row = selectEl.closest(".toggle-row");
+    if (row) {
+      const heading = row.querySelector("div > div");
+      if (heading && heading.textContent.trim()) return heading.textContent.trim();
+    }
+    return selectEl.getAttribute("aria-label") || "Seleziona opzione";
+  }
+
+  function openCustomSelectSheet(selectEl) {
+    if (!selectEl || selectEl.disabled) return;
+    const opts = Array.from(selectEl.options || []);
+    if (!opts.length) return;
+    const title = getSelectLabelText(selectEl);
+
+    if (selectEl.classList.contains("set-select")) {
+      const rirHints = { "-": "Nessuno", "0": "Cedim.", "1": "1 marg.", "2": "2 marg.", "3+": "Facile" };
+      const pillsHtml = opts.map(o => `
+        <button type="button" class="rir-pill-choice ${o.value === selectEl.value ? "selected" : ""} js-cp-opt" data-val="${esc(o.value)}">
+          <strong>${esc(o.textContent.trim())}</strong>
+          <span>${esc(rirHints[o.value] || "")}</span>
+        </button>
+      `).join("");
+      openPickerSheet(title, `<div class="rir-pills-grid">${pillsHtml}</div>`);
+      const body = document.getElementById("pickerBody");
+      body.querySelectorAll(".js-cp-opt").forEach(btn => {
+        btn.addEventListener("click", () => {
+          hapticTap(10);
+          selectEl.value = btn.dataset.val;
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+          closePickerSheet();
+        });
+      });
+      return;
+    }
+
+    const showSearch = opts.length > 8;
+    const buildOptsHtml = q => {
+      const nq = S.normalizeName(q || "");
+      const filtered = nq
+        ? opts.filter(o => S.normalizeName(o.textContent).includes(nq))
+        : opts;
+      if (!filtered.length) {
+        return `<div class="empty-state" style="padding:16px 6px;">Nessuna opzione trovata.</div>`;
+      }
+      return filtered.map(o => {
+        const isSel = o.value === selectEl.value;
+        return `
+          <button type="button" class="picker-option-btn ${isSel ? "selected" : ""} js-cp-opt" data-val="${esc(o.value)}">
+            <div class="picker-option-main">
+              <div class="picker-option-name" style="text-transform:none; letter-spacing:0;">${esc(o.textContent.trim())}</div>
+            </div>
+            ${isSel ? `<span class="picker-option-badge">✓ Attivo</span>` : ""}
+          </button>
+        `;
+      }).join("");
+    };
+
+    openPickerSheet(title, `
+      ${showSearch ? `<div class="form-group" style="margin-bottom:10px;"><input id="cpSearchIn" class="input-field" type="search" placeholder="🔍 Filtra..." /></div>` : ""}
+      <div id="cpList" class="picker-list">${buildOptsHtml("")}</div>
+    `);
+
+    const listEl = document.getElementById("cpList");
+    const bindOptClicks = () => {
+      if (!listEl) return;
+      listEl.querySelectorAll(".js-cp-opt").forEach(btn => {
+        btn.addEventListener("click", () => {
+          hapticTap(10);
+          selectEl.value = btn.dataset.val;
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+          closePickerSheet();
+        });
+      });
+    };
+    bindOptClicks();
+
+    const searchIn = document.getElementById("cpSearchIn");
+    if (searchIn) {
+      searchIn.addEventListener("input", () => {
+        if (listEl) {
+          listEl.innerHTML = buildOptsHtml(searchIn.value);
+          bindOptClicks();
+        }
+      });
+    }
+  }
+
+  function openCustomDatePickerSheet(currentDateStr, onPick) {
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const yest = new Date(now.getTime() - 86400000);
+    const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
+
+    let selKey = /^\d{4}-\d{2}-\d{2}$/.test(String(currentDateStr || "")) ? currentDateStr : todayKey;
+    let [viewYear, viewMonth] = selKey.split("-").map(n => parseInt(n, 10));
+    viewMonth -= 1; // 0-indexed
+    const monthsIT = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
+
+    function renderMiniCal() {
+      const firstDay = new Date(viewYear, viewMonth, 1);
+      const startOffset = (firstDay.getDay() + 6) % 7;
+      const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+      let cells = "";
+      for (let i = 0; i < startOffset; i++) cells += `<div class="mini-cal-cell is-empty"></div>`;
+      for (let day = 1; day <= daysInMonth; day++) {
+        const key = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        const cls = ["mini-cal-cell"];
+        if (key === todayKey) cls.push("is-today");
+        if (key === selKey) cls.push("selected");
+        cells += `<button type="button" class="${cls.join(" ")} js-mcal-day" data-date="${key}">${day}</button>`;
+      }
+
+      openPickerSheet("📅 Scegli Data", `
+        <div style="display:flex; gap:6px; margin-bottom:10px;">
+          <button type="button" class="btn btn-secondary btn-sm js-mcal-quick" data-date="${todayKey}" style="flex:1;">Oggi</button>
+          <button type="button" class="btn btn-secondary btn-sm js-mcal-quick" data-date="${yestKey}" style="flex:1;">Ieri</button>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
+          <button type="button" class="btn-icon js-mcal-prev" aria-label="Mese precedente">‹</button>
+          <div style="font-weight:800; font-size:0.95rem;">${monthsIT[viewMonth]} ${viewYear}</div>
+          <button type="button" class="btn-icon js-mcal-next" aria-label="Mese successivo">›</button>
+        </div>
+        <div class="cal-weekdays">
+          <div class="cal-weekday">L</div><div class="cal-weekday">M</div><div class="cal-weekday">M</div>
+          <div class="cal-weekday">G</div><div class="cal-weekday">V</div><div class="cal-weekday">S</div><div class="cal-weekday">D</div>
+        </div>
+        <div class="mini-cal-grid">${cells}</div>
+      `);
+
+      const body = document.getElementById("pickerBody");
+      body.querySelector(".js-mcal-prev").addEventListener("click", () => {
+        viewMonth--;
+        if (viewMonth < 0) { viewMonth = 11; viewYear--; }
+        renderMiniCal();
+      });
+      body.querySelector(".js-mcal-next").addEventListener("click", () => {
+        viewMonth++;
+        if (viewMonth > 11) { viewMonth = 0; viewYear++; }
+        renderMiniCal();
+      });
+      body.querySelectorAll(".js-mcal-quick, .js-mcal-day").forEach(btn => {
+        btn.addEventListener("click", () => {
+          hapticTap(10);
+          const picked = btn.dataset.date;
+          if (picked && onPick) onPick(picked);
+          closePickerSheet();
+        });
+      });
+    }
+
+    renderMiniCal();
+  }
+
+  function openCustomTimePickerSheet(currentTimeStr, onPick) {
+    const parts = /^\d{2}:\d{2}/.test(String(currentTimeStr || ""))
+      ? currentTimeStr.slice(0, 5).split(":").map(n => parseInt(n, 10))
+      : [new Date().getHours(), new Date().getMinutes()];
+    let hh = Number.isNaN(parts[0]) ? 12 : Math.max(0, Math.min(23, parts[0]));
+    let mm = Number.isNaN(parts[1]) ? 0 : Math.max(0, Math.min(59, parts[1]));
+
+    function renderTimeUI() {
+      const hStr = String(hh).padStart(2, "0");
+      const mStr = String(mm).padStart(2, "0");
+      openPickerSheet("🕒 Scegli Orario", `
+        <div class="time-picker-row">
+          <div class="time-picker-col">
+            <span style="font-size:0.7rem; color:var(--text-muted); font-weight:800; text-transform:uppercase;">Ore</span>
+            <div class="time-picker-val">${hStr}</div>
+            <div class="time-step-btns">
+              <button type="button" class="js-tp-h" data-d="-1">−</button>
+              <button type="button" class="js-tp-h" data-d="1">+</button>
+            </div>
+          </div>
+          <div style="text-align:center; font-size:1.5rem; font-weight:900; color:var(--text-muted);">:</div>
+          <div class="time-picker-col">
+            <span style="font-size:0.7rem; color:var(--text-muted); font-weight:800; text-transform:uppercase;">Minuti</span>
+            <div class="time-picker-val">${mStr}</div>
+            <div class="time-step-btns">
+              <button type="button" class="js-tp-m" data-d="-5">−5</button>
+              <button type="button" class="js-tp-m" data-d="-1">−</button>
+              <button type="button" class="js-tp-m" data-d="1">+</button>
+              <button type="button" class="js-tp-m" data-d="5">+5</button>
+            </div>
+          </div>
+        </div>
+        <div class="duration-chips-row" style="margin-bottom:14px; justify-content:center;">
+          <button type="button" class="duration-chip-btn js-tp-now">Adesso</button>
+          <button type="button" class="duration-chip-btn js-tp-minset" data-m="0">:00</button>
+          <button type="button" class="duration-chip-btn js-tp-minset" data-m="15">:15</button>
+          <button type="button" class="duration-chip-btn js-tp-minset" data-m="30">:30</button>
+          <button type="button" class="duration-chip-btn js-tp-minset" data-m="45">:45</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-block js-tp-confirm">Conferma ${hStr}:${mStr}</button>
+      `);
+
+      const body = document.getElementById("pickerBody");
+      body.querySelectorAll(".js-tp-h").forEach(b => {
+        b.addEventListener("click", () => {
+          hh = (hh + parseInt(b.dataset.d, 10) + 24) % 24;
+          renderTimeUI();
+        });
+      });
+      body.querySelectorAll(".js-tp-m").forEach(b => {
+        b.addEventListener("click", () => {
+          mm = (mm + parseInt(b.dataset.d, 10) + 60) % 60;
+          renderTimeUI();
+        });
+      });
+      body.querySelectorAll(".js-tp-minset").forEach(b => {
+        b.addEventListener("click", () => {
+          mm = parseInt(b.dataset.m, 10) || 0;
+          renderTimeUI();
+        });
+      });
+      body.querySelector(".js-tp-now").addEventListener("click", () => {
+        const d = new Date();
+        hh = d.getHours();
+        mm = d.getMinutes();
+        renderTimeUI();
+      });
+      body.querySelector(".js-tp-confirm").addEventListener("click", () => {
+        hapticTap(10);
+        if (onPick) onPick(`${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`);
+        closePickerSheet();
+      });
+    }
+
+    renderTimeUI();
+  }
+
+  function initCustomPickers() {
+    const backdrop = document.getElementById("pickerBackdrop");
+    const closeBtn = document.getElementById("pickerCloseBtn");
+    if (closeBtn) closeBtn.addEventListener("click", closePickerSheet);
+    if (backdrop) {
+      backdrop.addEventListener("click", e => {
+        if (e.target === backdrop) closePickerSheet();
+      });
+    }
+
+    // Intercetta TUTTI i <select> visibili (sia touch Android WebView che mouse/tastiera)
+    // per impedire 100% l'apertura dei popup nativi Android/HyperOS con righe allargate
+    let lastTouchSelectOpenAt = 0;
+    let touchSelectStart = null;
+
+    document.addEventListener("touchstart", e => {
+      const sel = e.target && typeof e.target.closest === "function" ? e.target.closest("select") : null;
+      if (sel && !sel.disabled && e.touches && e.touches.length === 1) {
+        touchSelectStart = { sel, x: e.touches[0].clientX, y: e.touches[0].clientY };
+      } else {
+        touchSelectStart = null;
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchend", e => {
+      if (!touchSelectStart) return;
+      const st = touchSelectStart;
+      touchSelectStart = null;
+      const t = e.changedTouches && e.changedTouches[0];
+      if (!t) return;
+      if (Math.hypot(t.clientX - st.x, t.clientY - st.y) > 10) return; // Era uno scroll, non un tap
+      e.preventDefault();
+      e.stopPropagation();
+      lastTouchSelectOpenAt = Date.now();
+      try { st.sel.blur(); } catch { /* ignorato */ }
+      openCustomSelectSheet(st.sel);
+    }, { capture: true, passive: false });
+
+    document.addEventListener("mousedown", e => {
+      const sel = e.target && typeof e.target.closest === "function" ? e.target.closest("select") : null;
+      if (sel && !sel.disabled) {
+        e.preventDefault();
+      }
+    }, true);
+
+    document.addEventListener("click", e => {
+      const target = e.target;
+      if (!target || typeof target.closest !== "function") return;
+
+      const sel = target.closest("select");
+      if (sel && !sel.disabled) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - lastTouchSelectOpenAt < 450) return;
+        try { sel.blur(); } catch { /* ignorato */ }
+        openCustomSelectSheet(sel);
+        return;
+      }
+
+      const dateBtn = target.closest(".js-pick-date-btn");
+      if (dateBtn) {
+        const inputId = dateBtn.dataset.targetInput;
+        const hiddenIn = inputId ? document.getElementById(inputId) : null;
+        openCustomDatePickerSheet(hiddenIn ? hiddenIn.value : "", picked => {
+          if (hiddenIn) hiddenIn.value = picked;
+          const lbl = dateBtn.querySelector(".picker-trigger-text");
+          if (lbl) lbl.textContent = formatDateButtonLabel(picked);
+        });
+        return;
+      }
+
+      const timeBtn = target.closest(".js-pick-time-btn");
+      if (timeBtn) {
+        const inputId = timeBtn.dataset.targetInput;
+        const hiddenIn = inputId ? document.getElementById(inputId) : null;
+        openCustomTimePickerSheet(hiddenIn ? hiddenIn.value : "", picked => {
+          if (hiddenIn) hiddenIn.value = picked;
+          const lbl = timeBtn.querySelector(".picker-trigger-text");
+          if (lbl) lbl.textContent = picked;
+        });
+      }
+    }, true);
+
+    document.addEventListener("keydown", e => {
+      const sel = e.target && e.target.tagName === "SELECT" ? e.target : null;
+      if (sel && !sel.disabled && (e.key === "Enter" || e.key === " " || e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        try { sel.blur(); } catch { /* ignorato */ }
+        openCustomSelectSheet(sel);
+      }
+    }, true);
   }
 
   /* ========================================================================
@@ -1923,6 +2323,11 @@
       </div>
     ` : "";
 
+    const cycleInfo = getCycleInfoForRoutine(routine.id);
+    const cycleSubHtml = cycleInfo
+      ? `<div style="font-size:0.73rem; color:#7dd3fc; font-weight:700; margin-top:3px;">🔁 Ciclo ${cycleInfo.pos}/${cycleInfo.total}${cycleInfo.nextName ? ` · prossima: ${esc(cycleInfo.nextName)}` : ""}</div>`
+      : "";
+
     dashEl.innerHTML = `
       <div class="workout-dashboard">
         ${resumedBannerHtml}
@@ -1930,6 +2335,7 @@
           <div style="min-width:0;">
             <div class="routine-meta-title">${esc(routine.name)}</div>
             <div class="routine-meta-sub">${esc(routine.subtitle || "Scheda personalizzata")}</div>
+            ${cycleSubHtml}
           </div>
           <span id="dashPctPill" class="dash-pct-pill ${m.pct >= 100 ? "done" : ""}">${m.pct}%</span>
         </div>
@@ -3029,6 +3435,16 @@
       T.resetSessionTimer();
       state.activeSession.routineId = null;
       recoveryBannerDismissed = true;
+
+      let nextCycleRoutine = null;
+      if (!(saveMode === "update" && resumedTarget)) {
+        const nextId = getNextRoutineIdInCycle(routine.id);
+        if (nextId) {
+          state.activeRoutineId = nextId;
+          nextCycleRoutine = state.routines.find(r => r.id === nextId) || null;
+        }
+      }
+
       persist();
       flushExternalAutoSync();
       renderRecoveryBanner();
@@ -3036,8 +3452,11 @@
       showToast(
         saveMode === "update" && resumedTarget
           ? "Seduta aggiornata nello storico!"
-          : "Allenamento salvato nello storico!",
-        "success"
+          : (nextCycleRoutine
+            ? `Allenamento salvato! Prossima nel ciclo: ${nextCycleRoutine.name}`
+            : "Allenamento salvato nello storico!"),
+        "success",
+        nextCycleRoutine ? 3800 : 2800
       );
     };
 
@@ -3091,12 +3510,20 @@
         </div>
         <div class="form-row-2" style="margin-bottom:0;">
           <div>
-            <label class="form-label" for="mSaveDate">📅 Data seduta</label>
-            <input id="mSaveDate" class="input-field" type="date" value="${esc(defaultDt.date)}" />
+            <span class="form-label">📅 Data seduta</span>
+            <input id="mSaveDate" type="hidden" value="${esc(defaultDt.date)}" />
+            <button type="button" class="picker-trigger-btn js-pick-date-btn" data-target-input="mSaveDate" style="min-height:44px; padding:8px 11px; font-size:0.84rem;">
+              <span class="picker-trigger-text">${esc(formatDateButtonLabel(defaultDt.date))}</span>
+              <span class="picker-trigger-chevron">▾</span>
+            </button>
           </div>
           <div>
-            <label class="form-label" for="mSaveTime">🕒 Ora fine seduta</label>
-            <input id="mSaveTime" class="input-field" type="time" value="${esc(defaultDt.time)}" />
+            <span class="form-label">🕒 Ora fine seduta</span>
+            <input id="mSaveTime" type="hidden" value="${esc(defaultDt.time)}" />
+            <button type="button" class="picker-trigger-btn js-pick-time-btn" data-target-input="mSaveTime" style="min-height:44px; padding:8px 11px; font-size:0.88rem;">
+              <span class="picker-trigger-text">${esc(defaultDt.time)}</span>
+              <span class="picker-trigger-chevron">▾</span>
+            </button>
           </div>
         </div>
       `,
@@ -3196,6 +3623,20 @@
 
     subEl.textContent = routine.subtitle || "Nessun sottotitolo impostato";
     countEl.textContent = `${routine.exercises.length} esercizi`;
+
+    const cycleStatusEl = document.getElementById("manageCycleStatus");
+    if (cycleStatusEl) {
+      const validIds = getValidCycleIds();
+      if (state.prefs.routineCycleEnabled && validIds.length >= 2) {
+        const chain = validIds.map(id => {
+          const rr = state.routines.find(x => x.id === id);
+          return rr ? rr.name : "";
+        }).filter(Boolean).join(" → ");
+        cycleStatusEl.innerHTML = `<span style="color:#7dd3fc; font-weight:700;">🔁 Ciclo attivo:</span> ${esc(chain)}`;
+      } else {
+        cycleStatusEl.textContent = "Ciclo automatico disattivato (opzionale)";
+      }
+    }
 
     if (!routine.exercises.length) {
       listEl.innerHTML = `<div class="card empty-state">Scheda vuota. Tocca <strong>+ Esercizio</strong> per iniziare.</div>`;
@@ -4155,6 +4596,157 @@
     });
   }
 
+  function openRoutineCycleModal() {
+    let enabled = Boolean(state.prefs.routineCycleEnabled);
+    let workingIds = getValidCycleIds();
+    if (!workingIds.length && state.routines.length >= 2) {
+      workingIds = state.routines.map(r => r.id);
+    }
+
+    function renderCycleModal() {
+      const inCycleHtml = workingIds.length
+        ? workingIds.map((rid, idx) => {
+            const rr = state.routines.find(x => x.id === rid);
+            if (!rr) return "";
+            return `
+              <div class="catalog-row-card" style="padding:8px 10px;">
+                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                  <span class="ex-num-chip">${idx + 1}</span>
+                  <div style="font-weight:800; font-size:0.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(rr.name)}</div>
+                </div>
+                <div class="catalog-row-actions">
+                  <button type="button" class="btn-icon js-cyc-up" data-idx="${idx}" ${idx === 0 ? "disabled" : ""} aria-label="Sposta su">↑</button>
+                  <button type="button" class="btn-icon js-cyc-down" data-idx="${idx}" ${idx === workingIds.length - 1 ? "disabled" : ""} aria-label="Sposta giù">↓</button>
+                  <button type="button" class="btn-icon js-cyc-rem" data-idx="${idx}" aria-label="Rimuovi dal ciclo" style="color:#fca5a5;">✕</button>
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="empty-state" style="padding:14px 8px;">Aggiungi almeno 2 schede per creare un ciclo (es. A → B → C).</div>`;
+
+      const available = state.routines.filter(r => !workingIds.includes(r.id));
+      const addBtnsHtml = available.length
+        ? `
+          <div style="margin-top:12px;">
+            <div class="form-label">Aggiungi scheda al ciclo</div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${available.map(r => `
+                <button type="button" class="btn btn-secondary btn-sm js-cyc-add" data-rid="${esc(r.id)}">+ ${esc(r.name)}</button>
+              `).join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      openModal({
+        title: "🔁 Ciclo Schede Automatico",
+        bodyHtml: `
+          <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);">
+            Quando salvi una scheda del ciclo (es. <strong>A</strong>), l'app imposta automaticamente la scheda successiva (<strong>B</strong>) per il prossimo allenamento.
+          </p>
+          <div class="toggle-row" style="padding-top:4px; margin-bottom:10px;">
+            <div>
+              <div style="font-weight:800; font-size:0.9rem;">Attiva ciclo automatico</div>
+              <div style="font-size:0.76rem; color:var(--text-muted);">Avanza alla scheda seguente al salvataggio della seduta</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="mCycleEnabled" ${enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span class="form-label" style="margin:0;">Ordine del ciclo (${workingIds.length} schede)</span>
+            ${available.length ? `<button type="button" id="mCycleAddAll" class="btn-rest-pill">+ Tutte</button>` : ""}
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${inCycleHtml}
+          </div>
+          ${addBtnsHtml}
+        `,
+        buttons: [
+          { label: "Annulla", className: "btn-secondary" },
+          {
+            label: "Salva Ciclo",
+            className: "btn-primary",
+            onClick: () => {
+              const sw = document.getElementById("mCycleEnabled");
+              enabled = sw ? Boolean(sw.checked) : enabled;
+              if (enabled && workingIds.length < 2) {
+                showToast("Seleziona almeno 2 schede per attivare il ciclo", "danger");
+                return true;
+              }
+              state.prefs.routineCycleEnabled = enabled;
+              state.prefs.routineCycleIds = workingIds.slice();
+
+              // Se il ciclo è appena stato attivato e non c'è una seduta in corso,
+              // proponi subito la scheda successiva rispetto all'ultima salvata!
+              if (enabled && !detectRecoverableSession() && state.history.length > 0) {
+                const lastSess = getSortedHistoryDesc()[0];
+                const nextId = lastSess ? getNextRoutineIdInCycle(lastSess.routineId) : null;
+                if (nextId) state.activeRoutineId = nextId;
+              }
+
+              persist();
+              renderManageView();
+              renderTrainView();
+              showToast(
+                enabled ? "🔁 Ciclo schede attivato!" : "Ciclo schede salvato (disattivato)",
+                "success"
+              );
+            }
+          }
+        ]
+      });
+
+      const body = document.getElementById("modalBody");
+      const sw = document.getElementById("mCycleEnabled");
+      if (sw) sw.addEventListener("change", () => { enabled = sw.checked; });
+      const addAllBtn = document.getElementById("mCycleAddAll");
+      if (addAllBtn) {
+        addAllBtn.addEventListener("click", () => {
+          workingIds = state.routines.map(r => r.id);
+          renderCycleModal();
+        });
+      }
+      body.querySelectorAll(".js-cyc-up").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const i = parseInt(btn.dataset.idx, 10);
+          if (i > 0) {
+            [workingIds[i - 1], workingIds[i]] = [workingIds[i], workingIds[i - 1]];
+            renderCycleModal();
+          }
+        });
+      });
+      body.querySelectorAll(".js-cyc-down").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const i = parseInt(btn.dataset.idx, 10);
+          if (i < workingIds.length - 1) {
+            [workingIds[i], workingIds[i + 1]] = [workingIds[i + 1], workingIds[i]];
+            renderCycleModal();
+          }
+        });
+      });
+      body.querySelectorAll(".js-cyc-rem").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const i = parseInt(btn.dataset.idx, 10);
+          workingIds.splice(i, 1);
+          renderCycleModal();
+        });
+      });
+      body.querySelectorAll(".js-cyc-add").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const rid = btn.dataset.rid;
+          if (rid && !workingIds.includes(rid)) {
+            workingIds.push(rid);
+            renderCycleModal();
+          }
+        });
+      });
+    }
+
+    renderCycleModal();
+  }
+
   function openRoutineModal(existingRoutine) {
     const isEdit = Boolean(existingRoutine);
     openModal({
@@ -4822,12 +5414,20 @@
       bodyHtml: `
         <div class="form-row-2" style="margin-bottom:10px;">
           <div>
-            <label class="form-label" for="mSessDate">📅 Data seduta</label>
-            <input id="mSessDate" class="input-field" type="date" value="${esc(dtParts.date)}" />
+            <span class="form-label">📅 Data seduta</span>
+            <input id="mSessDate" type="hidden" value="${esc(dtParts.date)}" />
+            <button type="button" class="picker-trigger-btn js-pick-date-btn" data-target-input="mSessDate" style="min-height:44px; padding:8px 11px; font-size:0.84rem;">
+              <span class="picker-trigger-text">${esc(formatDateButtonLabel(dtParts.date))}</span>
+              <span class="picker-trigger-chevron">▾</span>
+            </button>
           </div>
           <div>
-            <label class="form-label" for="mSessTime">🕒 Ora seduta</label>
-            <input id="mSessTime" class="input-field" type="time" value="${esc(dtParts.time)}" />
+            <span class="form-label">🕒 Ora seduta</span>
+            <input id="mSessTime" type="hidden" value="${esc(dtParts.time)}" />
+            <button type="button" class="picker-trigger-btn js-pick-time-btn" data-target-input="mSessTime" style="min-height:44px; padding:8px 11px; font-size:0.88rem;">
+              <span class="picker-trigger-text">${esc(dtParts.time)}</span>
+              <span class="picker-trigger-chevron">▾</span>
+            </button>
           </div>
         </div>
         <div class="form-row-2" style="margin-bottom:8px;">
@@ -5574,18 +6174,549 @@
   function ensureProposedCatalogEntries(proposed) {
     (proposed || []).forEach(r => {
       (r.exercises || []).forEach(ex => {
-        if (!state.catalog.some(c => c.id === ex.catalogId)) {
-          state.catalog.push({
-            id: ex.catalogId || S.uid("cat"),
+        const existing = state.catalog.find(c =>
+          (ex.catalogId && c.id === ex.catalogId) || S.normalizeName(c.name) === S.normalizeName(ex.name)
+        );
+        if (existing) {
+          ex.catalogId = existing.id;
+        } else {
+          const newId = ex.catalogId || S.uid("cat");
+          ex.catalogId = newId;
+          const entry = {
+            id: newId,
             name: ex.name,
             muscleGroup: ex.muscleGroup,
             defaultRestSec: ex.restSec,
             defaultStimulus: ex.stimulus || "Ipertrofia",
             note: ex.note || ""
-          });
+          };
+          if (S.parseNum(ex.weightStep) > 0) {
+            entry.weightStep = Math.round(S.parseNum(ex.weightStep) * 100) / 100;
+          }
+          state.catalog.push(entry);
         }
       });
     });
+  }
+
+  function openPersonalTrainerModal(initialGoal) {
+    if (!PT) {
+      openGoalProposalModal(initialGoal || state.prefs.trainingGoal || "Misto");
+      return;
+    }
+
+    const saved = (state.prefs && state.prefs.trainerProfile && typeof state.prefs.trainerProfile === "object")
+      ? state.prefs.trainerProfile
+      : {};
+    const validGoal = (initialGoal && PT.OBJECTIVES[initialGoal])
+      ? initialGoal
+      : (PT.OBJECTIVES[saved.objective] ? saved.objective : (PT.OBJECTIVES[state.prefs.trainingGoal] ? state.prefs.trainingGoal : "Ipertrofia"));
+
+    const profile = {
+      objective: validGoal,
+      days: Math.max(2, Math.min(6, parseInt(saved.days, 10) || 3)),
+      split: saved.split || "auto",
+      durationMin: Math.max(30, Math.min(100, parseInt(saved.durationMin, 10) || 60)),
+      level: PT.LEVEL_CONFIG[saved.level] ? saved.level : "intermedio",
+      equipment: PT.EQUIPMENT_PROFILES[saved.equipment] ? saved.equipment : "full_gym",
+      priorities: Array.isArray(saved.priorities) ? saved.priorities.slice(0, 2) : [],
+      joints: Array.isArray(saved.joints) ? saved.joints.slice() : [],
+      seed: 0
+    };
+
+    let customNotes = "";
+    let aiCfg = PT.loadAiConfig();
+    let aiPanelOpen = false;
+    let aiLoading = false;
+    let result = null;
+    let activateCycle = true;
+
+    const buildContext = () => ({
+      catalog: state.catalog,
+      getBestHistorical1RM,
+      weightStep: getPreferredRoundingStep()
+    });
+
+    const saveProfilePrefs = () => {
+      state.prefs.trainerProfile = {
+        objective: profile.objective,
+        days: profile.days,
+        split: profile.split,
+        durationMin: profile.durationMin,
+        level: profile.level,
+        equipment: profile.equipment,
+        priorities: profile.priorities.slice(0, 2),
+        joints: profile.joints.slice()
+      };
+      if (["Misto", "Powerbuilding", "Forza", "Ipertrofia"].includes(profile.objective)) {
+        state.prefs.trainingGoal = profile.objective;
+      }
+      persist();
+    };
+
+    const applyGeneratedProgram = mode => {
+      if (!result || !result.routines || !result.routines.length) return;
+      ensureProposedCatalogEntries(result.routines);
+      const ids = result.routines.map(r => r.id);
+
+      if (mode === "replace") {
+        state.routines = result.routines;
+        state.activeRoutineId = result.routines[0].id;
+        state.manageRoutineId = result.routines[0].id;
+        state.drafts = {};
+        T.closeRestTimer();
+        T.resetSessionTimer();
+        state.activeSession.routineId = null;
+        recoveryBannerDismissed = true;
+      } else {
+        state.routines.push(...result.routines);
+        state.manageRoutineId = result.routines[0].id;
+      }
+
+      if (activateCycle && ids.length >= 2) {
+        state.prefs.routineCycleEnabled = true;
+        state.prefs.routineCycleIds = ids;
+      } else if (mode === "replace") {
+        state.prefs.routineCycleEnabled = false;
+        state.prefs.routineCycleIds = [];
+      }
+
+      saveProfilePrefs();
+      renderRecoveryBanner();
+      if (currentTab === "train") renderTrainView();
+      else if (currentTab === "manage") renderManageView();
+      else if (currentTab === "data") renderDataView();
+      else if (currentTab === "progress") renderProgressView();
+
+      const cycMsg = (activateCycle && ids.length >= 2) ? " + Ciclo automatico attivo!" : "!";
+      showToast(
+        mode === "replace"
+          ? `Programma ${result.routines.length} giorni attivato${cycMsg}`
+          : `Aggiunte ${result.routines.length} schede${cycMsg}`,
+        "success"
+      );
+    };
+
+    function renderStep1() {
+      const obj = PT.OBJECTIVES[profile.objective] || PT.OBJECTIVES.Ipertrofia;
+      const objChips = Object.keys(PT.OBJECTIVES).map(key => {
+        const o = PT.OBJECTIVES[key];
+        return `<button type="button" class="pt-chip ${profile.objective === key ? "active" : ""} js-pt-obj" data-val="${esc(key)}">${esc(o.label)}</button>`;
+      }).join("");
+
+      const dayChips = [2, 3, 4, 5, 6].map(d => `
+        <button type="button" class="pt-chip ${profile.days === d ? "active" : ""} js-pt-days" data-val="${d}">${d} gg</button>
+      `).join("");
+
+      const splitDefs = [
+        { id: "auto", label: "Auto (Consigliato)" },
+        { id: "full_body", label: "Full Body" },
+        { id: "upper_lower", label: "Upper/Lower" },
+        { id: "ppl", label: "Push/Pull/Legs" }
+      ];
+      const splitChips = splitDefs.map(sp => `
+        <button type="button" class="pt-chip ${profile.split === sp.id ? "active" : ""} js-pt-split" data-val="${esc(sp.id)}">${esc(sp.label)}</button>
+      `).join("");
+
+      const durChips = [40, 60, 75].map(m => `
+        <button type="button" class="pt-chip ${profile.durationMin === m ? "active" : ""} js-pt-dur" data-val="${m}">${m} min</button>
+      `).join("");
+
+      const levelChips = Object.keys(PT.LEVEL_CONFIG).map(lv => `
+        <button type="button" class="pt-chip ${profile.level === lv ? "active" : ""} js-pt-lvl" data-val="${esc(lv)}">${esc(PT.LEVEL_CONFIG[lv].label)}</button>
+      `).join("");
+
+      const eqChips = Object.keys(PT.EQUIPMENT_PROFILES).map(eq => `
+        <button type="button" class="pt-chip ${profile.equipment === eq ? "active" : ""} js-pt-eq" data-val="${esc(eq)}">${esc(PT.EQUIPMENT_PROFILES[eq].label)}</button>
+      `).join("");
+
+      const prioMuscles = ["Petto", "Schiena", "Spalle", "Quadricipiti", "Femorali/Glutei", "Bicipiti", "Tricipiti", "Polpacci"];
+      const prioChips = prioMuscles.map(mg => `
+        <button type="button" class="pt-chip ${profile.priorities.includes(mg) ? "active-emerald" : ""} js-pt-prio" data-val="${esc(mg)}">${esc(mg)}</button>
+      `).join("");
+
+      const jointDefs = [
+        { id: "shoulder", label: "🛡️ Spalle" },
+        { id: "knee", label: "🛡️ Ginocchia" },
+        { id: "lowerBack", label: "🛡️ Schiena bassa" }
+      ];
+      const jointChips = jointDefs.map(j => `
+        <button type="button" class="pt-chip ${profile.joints.includes(j.id) ? "active-warn" : ""} js-pt-joint" data-val="${esc(j.id)}">${esc(j.label)}</button>
+      `).join("");
+
+      const hasKey = Boolean(aiCfg.apiKey);
+      const bodyHtml = `
+        <div style="max-height:60vh; overflow-y:auto; padding-right:2px;">
+          <p style="margin:0 0 8px; font-size:0.78rem; color:var(--text-muted); line-height:1.38;">
+            Motore evidence-based (2024–2026) <strong>100% offline</strong> con calibrazione sui tuoi massimali 1RM, più opzione AI esterna facoltativa.
+          </p>
+
+          <div class="pt-section-label">1. Stimolo / Obiettivo</div>
+          <div class="pt-chips-wrap">${objChips}</div>
+          <div style="margin-top:6px; padding:7px 9px; border-radius:9px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.22); font-size:0.73rem; color:#bae6fd; line-height:1.35;">
+            ${esc(obj.rationale)}
+          </div>
+
+          <div class="pt-section-label">2. Frequenza &amp; Split</div>
+          <div class="pt-chips-wrap" style="margin-bottom:6px;">${dayChips}</div>
+          <div class="pt-chips-wrap">${splitChips}</div>
+
+          <div class="pt-section-label">3. Durata seduta &amp; Livello</div>
+          <div class="pt-chips-wrap" style="margin-bottom:6px;">${durChips}</div>
+          <div class="pt-chips-wrap">${levelChips}</div>
+
+          <div class="pt-section-label">4. Attrezzatura disponibile</div>
+          <div class="pt-chips-wrap">${eqChips}</div>
+
+          <div class="pt-section-label">5. Focus muscoli prioritari (opzionale, max 2)</div>
+          <div class="pt-chips-wrap">${prioChips}</div>
+
+          <div class="pt-section-label">6. Articolazioni da proteggere (opzionale)</div>
+          <div class="pt-chips-wrap">${jointChips}</div>
+
+          <details id="ptAiDetails" class="pt-ai-box" ${aiPanelOpen ? "open" : ""}>
+            <summary>
+              <span>🤖 AI Esterna (opzionale)</span>
+              <span style="font-size:0.7rem; color:${hasKey ? "#86efac" : "var(--text-muted)"};">${hasKey ? "✓ API pronta" : "Configura ▾"}</span>
+            </summary>
+            <div style="margin-top:9px; display:flex; flex-direction:column; gap:8px;">
+              <div class="form-group" style="margin:0;">
+                <label for="ptCustomNotes" class="form-label" style="font-size:0.72rem;">Richieste specifiche per l'AI (facoltativo)</label>
+                <textarea id="ptCustomNotes" class="textarea-field" style="min-height:54px; font-size:0.8rem;" placeholder="Es. Enfasi spalle laterali e petto alto, niente stacchi da terra, max 50 min...">${esc(customNotes)}</textarea>
+              </div>
+              <div class="pt-chips-wrap">
+                <button type="button" class="pt-chip ${aiCfg.provider === "gemini" ? "active" : ""} js-pt-ai-prov" data-val="gemini">Google Gemini</button>
+                <button type="button" class="pt-chip ${aiCfg.provider === "openai" ? "active" : ""} js-pt-ai-prov" data-val="openai">OpenAI / Compatibile</button>
+              </div>
+              <div class="form-row-2" style="gap:6px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="ptAiModel" class="form-label" style="font-size:0.7rem;">Modello</label>
+                  <input id="ptAiModel" class="input-field" style="min-height:36px; font-size:0.8rem;" type="text" value="${esc(aiCfg.model)}" placeholder="${aiCfg.provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini"}" />
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="ptAiKey" class="form-label" style="font-size:0.7rem;">API Key</label>
+                  <input id="ptAiKey" class="input-field" style="min-height:36px; font-size:0.8rem;" type="password" autocomplete="off" value="${esc(aiCfg.apiKey)}" placeholder="Incolla chiave API" />
+                </div>
+              </div>
+              ${aiCfg.provider === "openai" ? `
+                <div class="form-group" style="margin:0;">
+                  <label for="ptAiEndpoint" class="form-label" style="font-size:0.7rem;">Endpoint Chat Completions</label>
+                  <input id="ptAiEndpoint" class="input-field" style="min-height:36px; font-size:0.76rem;" type="url" value="${esc(aiCfg.endpoint)}" placeholder="https://api.openai.com/v1/chat/completions" />
+                </div>
+              ` : ""}
+              <div style="display:flex; gap:6px;">
+                <button type="button" id="btnPtSaveAiCfg" class="btn btn-secondary btn-sm" style="flex:1;">💾 Salva API</button>
+                ${hasKey ? `<button type="button" id="btnPtClearAiKey" class="btn btn-danger btn-sm">Rimuovi</button>` : ""}
+              </div>
+              <div style="font-size:0.68rem; color:var(--text-dim); line-height:1.3;">
+                🔒 La chiave resta solo sul tuo telefono in memoria separata e non viene mai esportata nei backup JSON.
+              </div>
+            </div>
+          </details>
+        </div>
+      `;
+
+      const syncAiInputsFromDom = () => {
+        const notesEl = document.getElementById("ptCustomNotes");
+        if (notesEl) customNotes = notesEl.value.trim();
+        const modEl = document.getElementById("ptAiModel");
+        if (modEl) aiCfg.model = modEl.value.trim() || aiCfg.model;
+        const keyEl = document.getElementById("ptAiKey");
+        if (keyEl) aiCfg.apiKey = keyEl.value.trim();
+        const epEl = document.getElementById("ptAiEndpoint");
+        if (epEl) aiCfg.endpoint = epEl.value.trim() || aiCfg.endpoint;
+      };
+
+      const buttons = [
+        { label: "Chiudi", className: "btn-secondary" }
+      ];
+      if (hasKey) {
+        buttons.push({
+          label: aiLoading ? "⏳ Generazione AI..." : "🤖 Genera con AI",
+          className: "btn-secondary",
+          onClick: () => {
+            if (aiLoading) return true;
+            syncAiInputsFromDom();
+            aiCfg = PT.saveAiConfig(aiCfg);
+            aiLoading = true;
+            renderStep1();
+            (async () => {
+              try {
+                saveProfilePrefs();
+                result = await PT.generateWithExternalAi(profile, customNotes, buildContext(), aiCfg);
+                activateCycle = result.routines.length >= 2;
+                aiLoading = false;
+                renderStep2();
+              } catch (err) {
+                aiLoading = false;
+                renderStep1();
+                showToast((err && err.message) || "Errore API esterna: usa il motore offline", "danger");
+              }
+            })();
+            return true;
+          }
+        });
+      }
+      buttons.push({
+        label: "✨ Genera Offline",
+        className: "btn-primary",
+        onClick: () => {
+          syncAiInputsFromDom();
+          saveProfilePrefs();
+          result = PT.generateProgram(profile, buildContext());
+          activateCycle = result.routines.length >= 2;
+          renderStep2();
+          return true;
+        }
+      });
+
+      openModal({
+        title: "🧑‍🏫 Personal Trainer",
+        bodyHtml,
+        buttons
+      });
+
+      const body = document.getElementById("modalBody");
+      if (!body) return;
+
+      const detailsEl = document.getElementById("ptAiDetails");
+      if (detailsEl) {
+        detailsEl.addEventListener("toggle", () => { aiPanelOpen = detailsEl.open; });
+      }
+
+      body.querySelectorAll(".js-pt-obj").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.objective = btn.dataset.val; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-days").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.days = parseInt(btn.dataset.val, 10) || 3; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-split").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.split = btn.dataset.val; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-dur").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.durationMin = parseInt(btn.dataset.val, 10) || 60; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-lvl").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.level = btn.dataset.val; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-eq").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom(); profile.equipment = btn.dataset.val; renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-prio").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom();
+        const val = btn.dataset.val;
+        const idx = profile.priorities.indexOf(val);
+        if (idx >= 0) profile.priorities.splice(idx, 1);
+        else {
+          if (profile.priorities.length >= 2) profile.priorities.shift();
+          profile.priorities.push(val);
+        }
+        renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-joint").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom();
+        const val = btn.dataset.val;
+        const idx = profile.joints.indexOf(val);
+        if (idx >= 0) profile.joints.splice(idx, 1);
+        else profile.joints.push(val);
+        renderStep1();
+      }));
+      body.querySelectorAll(".js-pt-ai-prov").forEach(btn => btn.addEventListener("click", () => {
+        hapticTap(8); syncAiInputsFromDom();
+        aiCfg.provider = btn.dataset.val;
+        aiCfg.model = aiCfg.provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini";
+        aiPanelOpen = true;
+        renderStep1();
+      }));
+
+      const saveAiBtn = document.getElementById("btnPtSaveAiCfg");
+      if (saveAiBtn) {
+        saveAiBtn.addEventListener("click", () => {
+          syncAiInputsFromDom();
+          aiCfg = PT.saveAiConfig(aiCfg);
+          aiPanelOpen = true;
+          showToast(aiCfg.apiKey ? "Chiave API salvata sul dispositivo!" : "Impostazioni AI aggiornate", "success");
+          renderStep1();
+        });
+      }
+      const clearAiBtn = document.getElementById("btnPtClearAiKey");
+      if (clearAiBtn) {
+        clearAiBtn.addEventListener("click", () => {
+          aiCfg = PT.clearAiApiKey();
+          aiPanelOpen = true;
+          showToast("Chiave API rimossa");
+          renderStep1();
+        });
+      }
+    }
+
+    function renderStep2() {
+      if (!result) return renderStep1();
+      const audit = result.audit;
+      const obj = PT.OBJECTIVES[profile.objective] || PT.OBJECTIVES.Ipertrofia;
+
+      const volBarsHtml = (audit.weeklyVolumes || []).map(v => {
+        const mrv = (v.landmarks && v.landmarks.mrv) || 20;
+        const pct = Math.min(100, Math.round((v.total / mrv) * 100));
+        const cls = v.zone === "high_mrv" ? "is-mrv" : (v.zone === "optimal_mav" ? "is-mav" : "is-mev");
+        return `
+          <div class="pt-vol-row">
+            <span style="font-weight:700; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(v.muscleGroup)}</span>
+            <div class="pt-vol-track"><div class="pt-vol-fill ${cls}" style="width:${pct}%;"></div></div>
+            <span style="text-align:right; font-weight:800; color:var(--text-muted);">${formatDec(v.total)} s</span>
+          </div>
+        `;
+      }).join("");
+
+      const reasonsHtml = (audit.reasons || []).map(rs => `
+        <div style="font-size:0.74rem; color:var(--text-muted); margin-bottom:5px; line-height:1.35;">
+          <strong style="color:var(--text);">${esc(rs.icon)} ${esc(rs.label)}:</strong> ${esc(rs.detail)}
+        </div>
+      `).join("");
+
+      const routinesHtml = result.routines.map((r, rIdx) => {
+        const mins = audit.dayDurations && audit.dayDurations[rIdx] ? audit.dayDurations[rIdx] : PT.estimateSessionMinutes(r.exercises);
+        return `
+          <div class="goal-preview-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:2px;">
+              <div style="font-weight:800; font-size:0.88rem;">${esc(r.name)}</div>
+              <span style="font-size:0.7rem; font-weight:800; color:#7dd3fc; white-space:nowrap;">~${mins} min</span>
+            </div>
+            <div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:6px;">${esc(r.subtitle)}</div>
+            <div>
+              ${r.exercises.map((ex, eIdx) => {
+                const mLabel = S.TRAINING_METHODS[ex.progressionMethod] ? S.TRAINING_METHODS[ex.progressionMethod].short : "";
+                return `
+                  <div class="pt-ex-row">
+                    <div style="min-width:0;">
+                      <div style="font-weight:800; color:var(--text);">${esc(ex.name)}${ex.supersetGroupId ? ` <span style="color:#e9d5ff; font-size:0.68rem;">(SS)</span>` : ""}</div>
+                      <div style="font-size:0.7rem; color:var(--text-muted);">
+                        ${ex.sets}×${esc(ex.repsTarget)}${ex.defaultWeight > 0 ? ` · <strong>${formatDec(ex.defaultWeight)} kg</strong>` : ""} · Rec ${ex.restSec}s${mLabel ? ` · ${esc(mLabel)}` : ""}
+                      </div>
+                    </div>
+                    <button type="button" class="pt-swap-btn js-pt-swap" data-ridx="${rIdx}" data-eidx="${eIdx}" title="Sostituisci con variante sicura">🔄</button>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      const bodyHtml = `
+        <div style="max-height:60vh; overflow-y:auto; padding-right:2px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <span style="font-size:0.76rem; font-weight:800; color:#86efac;">
+              ${result.source === "ai" ? "🤖 Generato da AI Esterna" : "🧠 Motore Scientifico 2026"}
+            </span>
+            <span style="font-size:0.74rem; color:var(--text-muted); font-weight:700;">${esc(audit.splitName)}</span>
+          </div>
+
+          <div class="pt-audit-kpi">
+            <div class="pt-audit-tile"><strong>~${audit.avgDurationMin}m</strong><span>Durata media</span></div>
+            <div class="pt-audit-tile"><strong>${audit.pullPushRatio}:1</strong><span>Tirata / Spinta</span></div>
+            <div class="pt-audit-tile"><strong>${audit.stretchPct}%</strong><span>Allungamento</span></div>
+          </div>
+
+          <details class="pt-ai-box" style="margin-top:0; margin-bottom:10px; border-color:rgba(56,189,248,0.32);">
+            <summary style="color:#7dd3fc;">
+              <span>📊 Audit Scientifico &amp; Volumi MEV/MAV/MRV</span>
+              <span style="font-size:0.7rem;">Espandi ▾</span>
+            </summary>
+            <div style="margin-top:9px;">
+              ${reasonsHtml}
+              <div style="margin-top:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:0.68rem; font-weight:800; color:var(--text-dim); text-transform:uppercase; margin-bottom:5px;">Serie settimanali (dirette + ½ indirette)</div>
+                ${volBarsHtml}
+              </div>
+            </div>
+          </details>
+
+          ${routinesHtml}
+
+          ${result.routines.length >= 2 ? `
+            <label style="display:flex; align-items:center; gap:9px; padding:9px 10px; border-radius:11px; background:rgba(34,197,94,0.1); border:1px solid rgba(74,222,128,0.35); margin-top:6px; cursor:pointer;">
+              <input type="checkbox" id="ptActivateCycleCb" ${activateCycle ? "checked" : ""} style="width:18px; height:18px; accent-color:#22c55e;" />
+              <span style="font-size:0.78rem; font-weight:700; color:#dcfce7;">🔁 Attiva subito nel Ciclo Schede automatico</span>
+            </label>
+          ` : ""}
+          <p style="margin:8px 0 0; font-size:0.74rem; color:#86efac;">
+            ✓ Storico sedute e catalogo esercizi restano intatti. Tocca 🔄 per cambiare un esercizio.
+          </p>
+        </div>
+      `;
+
+      openModal({
+        title: `Programma · ${obj.label}`,
+        bodyHtml,
+        buttons: [
+          { label: "← Modifica", className: "btn-secondary", onClick: () => { renderStep1(); return true; } },
+          {
+            label: "🎲 Variante",
+            className: "btn-secondary",
+            onClick: () => {
+              profile.seed = (profile.seed || 0) + 1;
+              result = PT.generateProgram(profile, buildContext());
+              renderStep2();
+              showToast("Nuova variante generata!", "success");
+              return true;
+            }
+          },
+          { label: "Aggiungi", className: "btn-secondary", onClick: () => applyGeneratedProgram("append") },
+          { label: "Attiva Schede", className: "btn-primary", onClick: () => applyGeneratedProgram("replace") }
+        ]
+      });
+
+      const body = document.getElementById("modalBody");
+      if (!body) return;
+
+      const cycCb = document.getElementById("ptActivateCycleCb");
+      if (cycCb) {
+        cycCb.addEventListener("change", () => { activateCycle = cycCb.checked; });
+      }
+
+      body.querySelectorAll(".js-pt-swap").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const rIdx = parseInt(btn.dataset.ridx, 10);
+          const eIdx = parseInt(btn.dataset.eidx, 10);
+          const routine = result.routines[rIdx];
+          const oldEx = routine && routine.exercises[eIdx];
+          if (!oldEx) return;
+          const alts = PT.getAlternativesForExercise(oldEx, profile);
+          if (!alts.length) {
+            showToast("Nessuna alternativa sicura disponibile per questa attrezzatura", "danger");
+            return;
+          }
+          const altsHtml = alts.map((a, idx) => `
+            <button type="button" class="picker-option-btn js-pt-alt-pick" data-idx="${idx}">
+              <div class="picker-option-main">
+                <div class="picker-option-name" style="text-transform:none; letter-spacing:0;">${esc(a.name)}</div>
+                <div class="picker-option-sub">${esc(a.muscleGroup)}${a.stretch ? " · Alto stretch" : ""}${a.note ? ` · ${esc(a.note)}` : ""}</div>
+              </div>
+            </button>
+          `).join("");
+          openPickerSheet(`Sostituisci: ${oldEx.name}`, `<div class="picker-list">${altsHtml}</div>`);
+          const pBody = document.getElementById("pickerBody");
+          if (pBody) {
+            pBody.querySelectorAll(".js-pt-alt-pick").forEach(pBtn => {
+              pBtn.addEventListener("click", () => {
+                hapticTap(10);
+                const alt = alts[parseInt(pBtn.dataset.idx, 10)];
+                if (alt) {
+                  routine.exercises[eIdx] = PT.buildSwappedExercise(oldEx, alt, profile, buildContext());
+                  result.audit = PT.computeProgramAudit(result.routines, profile, obj, result.audit.splitName);
+                  closePickerSheet();
+                  renderStep2();
+                  showToast(`Sostituito con ${alt.name}`, "success");
+                }
+              });
+            });
+          }
+        });
+      });
+    }
+
+    renderStep1();
   }
 
   function generateGoalRoutinesForUser(goal) {
@@ -6422,8 +7553,14 @@
       if (r) openExerciseModal(r, null);
     });
 
+    const ptBtn = document.getElementById("btnOpenTrainerWizard");
+    if (ptBtn) ptBtn.addEventListener("click", () => openPersonalTrainerModal());
+
     const catBtn = document.getElementById("btnManageCatalog");
     if (catBtn) catBtn.addEventListener("click", openCatalogManagerModal);
+
+    const cycBtn = document.getElementById("btnManageCycle");
+    if (cycBtn) cycBtn.addEventListener("click", openRoutineCycleModal);
 
     // Tab Progressioni
     const pickProgExBtn = document.getElementById("btnPickProgressExercise");
@@ -6643,7 +7780,7 @@
     const proposeBtn = document.getElementById("btnProposeGoalRoutines");
     if (proposeBtn) {
       proposeBtn.addEventListener("click", () => {
-        openGoalProposalModal(state.prefs.trainingGoal || "Misto");
+        openPersonalTrainerModal(state.prefs.trainingGoal || "Misto");
       });
     }
 
@@ -6787,10 +7924,17 @@
   global.addEventListener("DOMContentLoaded", () => {
     state = S.loadState();
 
-    // Se c'è una sessione attiva salvata, imposta automaticamente quella scheda come attiva
+    // Se c'è una sessione attiva salvata, imposta automaticamente quella scheda come attiva;
+    // altrimenti, se il ciclo schede è attivo, propone la scheda successiva all'ultima salvata.
     const rec = detectRecoverableSession();
     if (rec && rec.routine) {
       state.activeRoutineId = rec.routine.id;
+    } else if (state.prefs && state.prefs.routineCycleEnabled && state.history.length > 0) {
+      const lastSess = getSortedHistoryDesc()[0];
+      if (lastSess && lastSess.routineId === state.activeRoutineId) {
+        const nextId = getNextRoutineIdInCycle(lastSess.routineId);
+        if (nextId) state.activeRoutineId = nextId;
+      }
     }
 
     T.init({
@@ -6800,6 +7944,7 @@
     });
 
     bindGlobalEvents();
+    initCustomPickers();
     syncRirVisibility();
     renderCorruptionBanner();
     renderRecoveryBanner();
@@ -6847,6 +7992,8 @@
     reopenHistorySession,
     lockExercisesAndRecalculate,
     skipExercises,
-    unskipExercises
+    unskipExercises,
+    getNextRoutineIdInCycle,
+    openPersonalTrainerModal
   };
 })(window);

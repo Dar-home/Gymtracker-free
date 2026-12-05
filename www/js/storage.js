@@ -862,6 +862,9 @@
       defaultProgressionMethod: "auto",
       consolidationMode: "balanced",
       includeIndirectVolume: true,
+      routineCycleEnabled: false,
+      routineCycleIds: [],
+      trainerProfile: null,
       weightStep: 2.5,
       lastBackupAt: 0,
       lastBackupReminderAt: 0
@@ -1090,6 +1093,13 @@
     prefs.defaultProgressionMethod = TRAINING_METHODS[prefs.defaultProgressionMethod] ? prefs.defaultProgressionMethod : "auto";
     prefs.consolidationMode = CONSOLIDATION_MODES[prefs.consolidationMode] ? prefs.consolidationMode : "balanced";
     prefs.includeIndirectVolume = prefs.includeIndirectVolume !== false;
+    prefs.routineCycleEnabled = Boolean(prefs.routineCycleEnabled);
+    prefs.routineCycleIds = Array.isArray(prefs.routineCycleIds)
+      ? prefs.routineCycleIds.filter((id, idx, arr) => typeof id === "string" && id && arr.indexOf(id) === idx)
+      : [];
+    prefs.trainerProfile = (prefs.trainerProfile && typeof prefs.trainerProfile === "object" && !Array.isArray(prefs.trainerProfile))
+      ? prefs.trainerProfile
+      : null;
     prefs.lastBackupAt = Math.max(0, Number(prefs.lastBackupAt) || 0);
     prefs.lastBackupReminderAt = Math.max(0, Number(prefs.lastBackupReminderAt) || 0);
 
