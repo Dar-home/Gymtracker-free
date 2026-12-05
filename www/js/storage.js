@@ -258,7 +258,14 @@
     if (exOrMuscle && typeof exOrMuscle === "object") {
       const custom = parseNum(exOrMuscle.weightStep);
       if (custom > 0) return Math.round(custom * 100) / 100;
-      return isHeavyLegExercise(exOrMuscle.muscleGroup, exOrMuscle.name) ? 10 : 5;
+      const refW = parseNum(exOrMuscle.defaultWeight);
+      if (isHeavyLegExercise(exOrMuscle.muscleGroup, exOrMuscle.name)) {
+        if (refW > 0 && refW < 35) return 2.5;
+        if (refW > 0 && refW < 70) return 5;
+        return 10;
+      }
+      if (refW > 0 && refW < 30) return 2.5;
+      return 5;
     }
     return isHeavyLegExercise(exOrMuscle, name) ? 10 : 5;
   }
@@ -844,7 +851,9 @@
     return {
       autoRest: true,
       sound: true,
+      alarmVolume: 85,
       notifications: true,
+      persistentNotchPill: true,
       wakeLock: true,
       useRirInAdvice: true,
       autoApplyAdvice: false,
@@ -1075,6 +1084,8 @@
     };
 
     const prefs = Object.assign(getDefaultPrefs(), raw.prefs || {});
+    prefs.alarmVolume = Math.min(100, Math.max(5, Math.round(Number(prefs.alarmVolume) || 85)));
+    prefs.persistentNotchPill = prefs.persistentNotchPill !== false;
     prefs.weightStep = normalizeWeightStep(prefs.weightStep);
     prefs.defaultProgressionMethod = TRAINING_METHODS[prefs.defaultProgressionMethod] ? prefs.defaultProgressionMethod : "auto";
     prefs.consolidationMode = CONSOLIDATION_MODES[prefs.consolidationMode] ? prefs.consolidationMode : "balanced";

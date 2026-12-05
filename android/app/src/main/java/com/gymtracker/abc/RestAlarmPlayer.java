@@ -36,6 +36,41 @@ public final class RestAlarmPlayer {
         return playing;
     }
 
+    public static float getSavedVolume(Context ctx) {
+        if (ctx == null) return 0.85f;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(
+                RestTimerNotificationHelper.PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            float v = prefs.getFloat(RestTimerNotificationHelper.KEY_ALARM_VOLUME, 0.85f);
+            return Math.max(0.05f, Math.min(1.0f, v));
+        } catch (Throwable ignored) {
+            return 0.85f;
+        }
+    }
+
+    private static float toPerceptualGain(float rawVol) {
+        float clamped = Math.max(0.05f, Math.min(1.0f, rawVol));
+        return (float) Math.pow(clamped, 1.5);
+    }
+
+    public static void updateLiveVolume(Context ctx, float rawVol) {
+        float gain = toPerceptualGain(rawVol);
+        synchronized (LOCK) {
+            if (activePlayer != null) {
+                try {
+                    activePlayer.setVolume(gain, gain);
+                } catch (Throwable ignored) {}
+            }
+            if (activeRingtone != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    activeRingtone.setVolume(gain);
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static void startLoop(
         Context ctx,
         boolean playSound,
@@ -222,6 +257,8 @@ public final class RestAlarmPlayer {
             mp.setWakeMode(appCtx, PowerManager.PARTIAL_WAKE_LOCK);
             mp.setDataSource(appCtx, uri);
             mp.prepare();
+            float gain = toPerceptualGain(getSavedVolume(appCtx));
+            mp.setVolume(gain, gain);
 
             int durationMs = mp.getDuration();
             boolean isShort = durationMs > 0 && durationMs <= SHORT_CLIP_MAX_MS;
@@ -269,6 +306,8 @@ public final class RestAlarmPlayer {
             // Il WAV predefinito contiene già la melodia + pausa pulita (2.20s): loop nativo continuo
             mp.setLooping(true);
             mp.prepare();
+            float gain = toPerceptualGain(getSavedVolume(appCtx));
+            mp.setVolume(gain, gain);
 
             PreparedSound ps = new PreparedSound(mp, false);
             mp.setOnErrorListener((p, what, extra) -> {
@@ -308,6 +347,7 @@ public final class RestAlarmPlayer {
             r.setAudioAttributes(buildAudioAttributes(ctx));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 r.setLooping(true);
+                r.setVolume(toPerceptualGain(getSavedVolume(ctx)));
             }
 
             synchronized (LOCK) {

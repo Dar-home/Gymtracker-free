@@ -3,7 +3,8 @@
   "appName": "GymTracker ABC",
   "webDir": "www",
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "backgroundColor": "#050a14"
   },
   "plugins": {
     "LocalNotifications": {

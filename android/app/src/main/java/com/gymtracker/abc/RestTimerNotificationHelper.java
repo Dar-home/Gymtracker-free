@@ -26,8 +26,14 @@ public final class RestTimerNotificationHelper {
     public static final String KEY_UPDATED_AT_MS = "updatedAtMs";
     public static final String KEY_CUSTOM_SOUND_URI = "customSoundUri";
     public static final String KEY_CUSTOM_SOUND_TITLE = "customSoundTitle";
+    public static final String KEY_ALARM_VOLUME = "alarmVolume";
+    public static final String KEY_SESSION_PILL_ACTIVE = "sessionPillActive";
+    public static final String KEY_SESSION_TITLE = "sessionTitle";
+    public static final String KEY_SESSION_STARTED_MS = "sessionStartedMs";
 
     public static final long MAX_ALARM_DURATION_MS = 5L * 60L * 1000L;
+    public static final int COLOR_ACCENT_BLUE = 0xFF0EA5E9;
+    public static final int COLOR_ACCENT_ORANGE = 0xFFF97316;
 
     public static final String CHANNEL_ONGOING_LEGACY_ID = "gymtracker_rest_ongoing";
     public static final String CHANNEL_ONGOING_ID = "gymtracker_rest_ongoing_v2";
@@ -43,10 +49,13 @@ public final class RestTimerNotificationHelper {
     public static final String ACTION_STOP = "com.gymtracker.abc.REST_STOP";
     public static final String ACTION_STOP_ALARM = "com.gymtracker.abc.REST_STOP_ALARM";
     public static final String ACTION_TIMER_EXPIRED = "com.gymtracker.abc.REST_EXPIRED";
+    public static final String ACTION_HIDE_SESSION = "com.gymtracker.abc.SESSION_HIDE";
 
     public static final String EXTRA_END_TIME_MS = "extra_end_time_ms";
     public static final String EXTRA_EXERCISE_NAME = "extra_exercise_name";
     public static final String EXTRA_SOUND_ENABLED = "extra_sound_enabled";
+    public static final String EXTRA_ROUTINE_NAME = "extra_routine_name";
+    public static final String EXTRA_SESSION_START_MS = "extra_session_start_ms";
 
     private RestTimerNotificationHelper() {}
 
@@ -101,6 +110,7 @@ public final class RestTimerNotificationHelper {
     ) {
         return new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
+            .setColor(COLOR_ACCENT_BLUE)
             .setContentTitle(mmss)
             .setContentText(subLine)
             .setShortCriticalText(mmss)
@@ -118,7 +128,51 @@ public final class RestTimerNotificationHelper {
             .setContentIntent(buildOpenAppIntent(ctx))
             .addAction(0, "-15s", buildActionIntent(ctx, ACTION_MINUS_15, 92011))
             .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
-            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92013));
+            .addAction(0, "Ferma", buildOpenAppActionIntent(ctx, ACTION_STOP, 92013));
+    }
+
+    private static NotificationCompat.Builder createSessionBuilder(
+        Context ctx,
+        String body,
+        long sessionStartMs
+    ) {
+        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_ONGOING_ID)
+            .setSmallIcon(R.drawable.ic_stat_timer)
+            .setColor(COLOR_ACCENT_BLUE)
+            .setContentTitle("ALLENAMENTO IN CORSO")
+            .setContentText(body)
+            .setShortCriticalText("GYM")
+            .setOngoing(true)
+            .setRequestPromotedOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(buildOpenAppIntent(ctx))
+            .addAction(0, "Apri", buildOpenAppIntent(ctx))
+            .addAction(0, "Nascondi", buildActionIntent(ctx, ACTION_HIDE_SESSION, 92016));
+        if (sessionStartMs > 0L) {
+            b.setUsesChronometer(true)
+                .setChronometerCountDown(false)
+                .setWhen(sessionStartMs)
+                .setShowWhen(true);
+        }
+        return b;
+    }
+
+    public static Notification buildSessionActiveNotification(
+        Context ctx,
+        String routineName,
+        long sessionStartMs
+    ) {
+        ensureChannels(ctx);
+        String safeRoutine = routineName == null ? "" : routineName.trim().toUpperCase(Locale.getDefault());
+        String body = safeRoutine.isEmpty() ? "Tocca per tornare in GymTracker" : safeRoutine;
+        Notification publicVer = createSessionBuilder(ctx, body, sessionStartMs).build();
+        return createSessionBuilder(ctx, body, sessionStartMs)
+            .setPublicVersion(publicVer)
+            .build();
     }
 
     public static Notification buildOngoingNotification(Context ctx, long endTimeMs, String exerciseName) {
@@ -141,6 +195,7 @@ public final class RestTimerNotificationHelper {
     ) {
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_DONE_ID)
             .setSmallIcon(R.drawable.ic_stat_timer)
+            .setColor(COLOR_ACCENT_ORANGE)
             .setContentTitle(isAlarming ? "00:00 · FINE RECUPERO" : "Recupero completato")
             .setContentText(body)
             .setOngoing(isAlarming)
@@ -151,7 +206,7 @@ public final class RestTimerNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(buildOpenAppIntent(ctx))
             .setDeleteIntent(buildActionIntent(ctx, ACTION_STOP_ALARM, 92015))
-            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP_ALARM, 92014))
+            .addAction(0, "Ferma", buildOpenAppActionIntent(ctx, ACTION_STOP_ALARM, 92014))
             .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012));
         if (isAlarming) {
             b.setShortCriticalText("FINE");
@@ -258,6 +313,66 @@ public final class RestTimerNotificationHelper {
         }
     }
 
+    public static void startSessionPill(Context ctx, String routineName, long sessionStartMs) {
+        ensureChannels(ctx);
+        String safeRoutine = routineName == null ? "" : routineName.trim();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putBoolean(KEY_SESSION_PILL_ACTIVE, true)
+            .putString(KEY_SESSION_TITLE, safeRoutine)
+            .putLong(KEY_SESSION_STARTED_MS, Math.max(0L, sessionStartMs))
+            .apply();
+
+        long activeEnd = prefs.getLong(KEY_END_TIME_MS, 0L);
+        if ((prefs.getBoolean(KEY_ACTIVE, false) && activeEnd > System.currentTimeMillis() + 500L) || RestAlarmPlayer.isPlaying()) {
+            return;
+        }
+        launchSessionPillService(ctx, safeRoutine, Math.max(0L, sessionStartMs));
+    }
+
+    public static void stopSessionPill(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(KEY_SESSION_PILL_ACTIVE, false).apply();
+
+        long activeEnd = prefs.getLong(KEY_END_TIME_MS, 0L);
+        if ((prefs.getBoolean(KEY_ACTIVE, false) && activeEnd > System.currentTimeMillis() + 500L) || RestAlarmPlayer.isPlaying()) {
+            return;
+        }
+        try {
+            ctx.stopService(new Intent(ctx, RestTimerService.class));
+        } catch (Throwable ignored) {}
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_ONGOING_ID);
+    }
+
+    public static void restoreSessionPillIfActive(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_SESSION_PILL_ACTIVE, false)) return;
+        long activeEnd = prefs.getLong(KEY_END_TIME_MS, 0L);
+        if ((prefs.getBoolean(KEY_ACTIVE, false) && activeEnd > System.currentTimeMillis() + 500L) || RestAlarmPlayer.isPlaying()) {
+            return;
+        }
+        String routineName = prefs.getString(KEY_SESSION_TITLE, "");
+        long startMs = prefs.getLong(KEY_SESSION_STARTED_MS, 0L);
+        launchSessionPillService(ctx, routineName, startMs);
+    }
+
+    private static void launchSessionPillService(Context ctx, String routineName, long sessionStartMs) {
+        Intent svcIntent = new Intent(ctx, RestTimerService.class);
+        svcIntent.setAction(RestTimerService.ACTION_SVC_SESSION);
+        svcIntent.putExtra(EXTRA_ROUTINE_NAME, routineName == null ? "" : routineName);
+        svcIntent.putExtra(EXTRA_SESSION_START_MS, Math.max(0L, sessionStartMs));
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
+        } catch (RuntimeException ignored) {
+            try {
+                NotificationManagerCompat.from(ctx).notify(
+                    NOTIF_ONGOING_ID,
+                    buildSessionActiveNotification(ctx, routineName, sessionStartMs)
+                );
+            } catch (SecurityException ignoredSec) {}
+        }
+    }
+
     public static void stopAlarmOnly(Context ctx) {
         RestAlarmPlayer.stop(ctx);
         try {
@@ -270,6 +385,8 @@ public final class RestTimerNotificationHelper {
             .putString(KEY_LAST_ACTION, "alarm_ended")
             .putLong(KEY_UPDATED_AT_MS, now)
             .apply();
+
+        restoreSessionPillIfActive(ctx);
     }
 
     public static void cancelCountdown(Context ctx, boolean clearAction) {
@@ -290,6 +407,8 @@ public final class RestTimerNotificationHelper {
         NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
         nm.cancel(NOTIF_ONGOING_ID);
         nm.cancel(NOTIF_DONE_ID);
+
+        restoreSessionPillIfActive(ctx);
     }
 
     public static PendingIntent buildOpenAppIntent(Context ctx) {
@@ -298,6 +417,18 @@ public final class RestTimerNotificationHelper {
         return PendingIntent.getActivity(
             ctx,
             92000,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static PendingIntent buildOpenAppActionIntent(Context ctx, String action, int requestCode) {
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setAction(action);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(
+            ctx,
+            requestCode,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );

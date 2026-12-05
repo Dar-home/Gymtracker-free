@@ -17,6 +17,7 @@ public class RestTimerService extends Service {
 
     public static final String ACTION_SVC_START = "com.gymtracker.abc.SVC_REST_START";
     public static final String ACTION_SVC_EXPIRED = "com.gymtracker.abc.SVC_REST_EXPIRED";
+    public static final String ACTION_SVC_SESSION = "com.gymtracker.abc.SVC_SESSION_PILL";
 
     private static final long MAX_ALARM_DURATION_MS = RestTimerNotificationHelper.MAX_ALARM_DURATION_MS;
     private static final long SILENT_VIBRATE_DURATION_MS = 1500L;
@@ -44,6 +45,32 @@ public class RestTimerService extends Service {
 
         String action = intent.getAction();
         SharedPreferences prefs = getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, Context.MODE_PRIVATE);
+
+        if (ACTION_SVC_SESSION.equals(action)) {
+            long activeEnd = prefs.getLong(RestTimerNotificationHelper.KEY_END_TIME_MS, 0L);
+            boolean countdownActive = prefs.getBoolean(RestTimerNotificationHelper.KEY_ACTIVE, false)
+                && activeEnd > System.currentTimeMillis() + 500L;
+            if (countdownActive || RestAlarmPlayer.isPlaying()) {
+                return START_NOT_STICKY;
+            }
+            detachedDoneNotification = false;
+            expirationRunning = false;
+            currentScheduledEndMs = 0L;
+            cancelPendingHandler();
+            releaseWakeLock();
+
+            String routineName = intent.getStringExtra(RestTimerNotificationHelper.EXTRA_ROUTINE_NAME);
+            if (routineName == null) {
+                routineName = prefs.getString(RestTimerNotificationHelper.KEY_SESSION_TITLE, "");
+            }
+            long startMs = intent.getLongExtra(
+                RestTimerNotificationHelper.EXTRA_SESSION_START_MS,
+                prefs.getLong(RestTimerNotificationHelper.KEY_SESSION_STARTED_MS, 0L)
+            );
+            Notification sessNotif = RestTimerNotificationHelper.buildSessionActiveNotification(this, routineName, startMs);
+            startForegroundCompat(RestTimerNotificationHelper.NOTIF_ONGOING_ID, sessNotif);
+            return START_NOT_STICKY;
+        }
 
         if (ACTION_SVC_EXPIRED.equals(action)) {
             detachedDoneNotification = false;

@@ -7,7 +7,7 @@
   const S = global.GymStorage;
   const T = global.GymTimers;
   const C = global.GymCoach;
-  const APP_BUILD = "2026-12-03.2";
+  const APP_BUILD = "2026-12-05.1";
 
   let state = null;
   let currentTab = "train";
@@ -229,6 +229,7 @@
     if (!routine || !muscleGroup) return 3;
     let tot = 0;
     (routine.exercises || []).forEach(rawEx => {
+      if (isExerciseSkipped(draft, rawEx.id)) return;
       const eff = getEffectiveExercise(rawEx, draft);
       const mg = eff.muscleGroup || S.inferMuscleGroup(eff.name, eff.focus);
       if (mg === muscleGroup) {
@@ -706,6 +707,7 @@
     let best1RM = 0;
 
     for (const ex of routine.exercises) {
+      if (isExerciseSkipped(draft, ex.id)) continue;
       const sets = (draft && draft.exercises[ex.id]) || [];
       for (const s of sets) {
         if (s.warmup) continue;
@@ -743,10 +745,15 @@
     const volEl = document.getElementById("dashVolVal");
     const ormEl = document.getElementById("dashOrmVal");
     const barEl = document.getElementById("dashProgressFill");
+    const pctEl = document.getElementById("dashPctPill");
     if (setsEl) setsEl.textContent = `${m.doneSets}/${m.totalSets}`;
     if (volEl) volEl.textContent = `${formatInt(m.totalVolume)} kg`;
     if (ormEl) ormEl.textContent = m.best1RM > 0 ? `${formatDec(m.best1RM)} kg` : "—";
     if (barEl) barEl.style.width = `${m.pct}%`;
+    if (pctEl) {
+      pctEl.textContent = `${m.pct}%`;
+      pctEl.classList.toggle("done", m.pct >= 100);
+    }
   }
 
   function parseRepsRange(repsTarget, focus) {
@@ -1209,15 +1216,32 @@
   }
 
   function formatOrmBadgeContent(orm, historicalPr) {
-    if (orm <= 0) return "1RM: —";
+    if (orm <= 0) return "🏆 1RM: —";
     const prTag = historicalPr > 0 && orm > historicalPr
-      ? ` <span class="pr-live-badge">🏆 PR!</span>`
+      ? ` <span class="pr-live-badge">PR!</span>`
       : "";
-    return `1RM: ${formatDec(orm)} kg${prTag}`;
+    return `🏆 1RM: ${formatDec(orm)} kg${prTag}`;
   }
 
   function isExerciseLocked(draft, exId) {
     return Boolean(draft && draft.locked && draft.locked[exId]);
+  }
+
+  function isExerciseSkipped(draft, exId) {
+    return Boolean(draft && draft.skipped && draft.skipped[exId]);
+  }
+
+  function areAllRoutineExercisesSettled(routine, draft) {
+    if (!routine || !Array.isArray(routine.exercises) || routine.exercises.length === 0) return false;
+    let lockedCount = 0;
+    for (const ex of routine.exercises) {
+      if (isExerciseLocked(draft, ex.id)) {
+        lockedCount++;
+      } else if (!isExerciseSkipped(draft, ex.id)) {
+        return false;
+      }
+    }
+    return lockedCount > 0;
   }
 
   function lockExercisesAndRecalculate(routine, draft, exIds, silentToast) {
@@ -1226,6 +1250,7 @@
     const messages = [];
     exIds.forEach(exId => {
       draft.locked[exId] = true;
+      if (draft.skipped) delete draft.skipped[exId];
       const rawEx = routine.exercises.find(e => e.id === exId);
       if (!rawEx) return;
       const effEx = getEffectiveExercise(rawEx, draft);
@@ -1241,9 +1266,13 @@
         }
       }
     });
+    const allSettled = areAllRoutineExercisesSettled(routine, draft);
+    const stoppedClock = allSettled ? T.pauseSessionTimer() : false;
     persist();
     renderTrainView();
-    if (!silentToast) {
+    if (stoppedClock) {
+      showToast(`🏁 Ultimo esercizio bloccato! Timer seduta fermato a ${formatDuration(T.getSessionElapsedSec())}`, "success", 4000);
+    } else if (!silentToast) {
       if (messages.length) {
         showToast(`🔒 Bloccato · Prossima: ${messages.join(" · ")}`, "success", 3400);
       } else {
@@ -1261,6 +1290,34 @@
     persist();
     renderTrainView();
     showToast("🔓 Esercizio sbloccato: correggi i dati e riblocca quando pronto");
+  }
+
+  function skipExercises(routine, draft, exIds) {
+    if (!draft.skipped || typeof draft.skipped !== "object") draft.skipped = {};
+    exIds.forEach(exId => {
+      draft.skipped[exId] = true;
+      if (draft.locked) delete draft.locked[exId];
+      if (draft.pendingDefaultWeight) delete draft.pendingDefaultWeight[exId];
+    });
+    const allSettled = areAllRoutineExercisesSettled(routine, draft);
+    const stoppedClock = allSettled ? T.pauseSessionTimer() : false;
+    persist();
+    renderTrainView();
+    if (stoppedClock) {
+      showToast(`🏁 Esercizio saltato · seduta conclusa, timer fermato a ${formatDuration(T.getSessionElapsedSec())}`, "success", 4000);
+    } else {
+      showToast(exIds.length > 1 ? "⏭️ Superserie saltata per questa seduta" : "⏭️ Esercizio saltato per questa seduta");
+    }
+  }
+
+  function unskipExercises(draft, exIds) {
+    if (!draft.skipped || typeof draft.skipped !== "object") return;
+    exIds.forEach(exId => {
+      delete draft.skipped[exId];
+    });
+    persist();
+    renderTrainView();
+    showToast(exIds.length > 1 ? "↩ Superserie ripristinata" : "↩ Esercizio ripristinato");
   }
 
   function openQuickNoteModal(ex) {
@@ -1527,17 +1584,20 @@
     if (!acts.length && !trace.length) return "";
     const btnsHtml = acts.map(act => {
       const encoded = esc(JSON.stringify(act));
+      const rawLabel = String(act.label || "");
+      const hasLeadingIcon = /^[⚡➕⏱️🔋🛡️📈📉🎯🔄]/.test(rawLabel);
+      const displayLabel = hasLeadingIcon ? rawLabel : `⚡ ${rawLabel}`;
       return `
         <button type="button" class="btn-coach-act ${act.primary ? "primary" : ""} js-coach-action"
           data-ex-id="${esc(exId)}"
           data-action="${encoded}"
           ${isLocked ? "disabled" : ""}>
-          ${esc(act.label)}
+          ${esc(displayLabel)}
         </button>
       `;
     }).join("");
     const traceToggleHtml = trace.length
-      ? `<button type="button" class="ex-reasoning-toggle js-toggle-reasoning">🧠 Ragionamento</button>`
+      ? `<button type="button" class="ex-reasoning-toggle js-toggle-reasoning" aria-expanded="false"><span>🧠 Spiegazione</span><span class="ex-reasoning-chevron">▾</span></button>`
       : "";
     const tracePanelHtml = trace.length
       ? `<div class="ex-reasoning-panel">
@@ -1645,10 +1705,40 @@
         <button type="button" class="btn-apply-advice js-lock-and-sync" data-lock-ids="${targetsAttr}">🔒 Blocca dati</button>
       </div>
     ` : "";
-    const liveQuickActs = (advice.actions || []).filter(a => a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method");
+    const remainingWorking = workingTotal - doneSets.length;
+    const rawActs = Array.isArray(advice.actions) ? advice.actions : [];
+    const liveQuickActs = [];
+    if (remainingWorking > 0) {
+      rawActs.forEach(a => {
+        if (a.type === "apply_sets" || a.type === "apply_uniform") {
+          liveQuickActs.push(Object.assign({}, a, {
+            primary: true,
+            label: remainingWorking === 1 ? "Applica alla serie rimasta" : `Applica alle ${remainingWorking} serie rimaste`
+          }));
+        } else if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method") {
+          liveQuickActs.push(a);
+        }
+      });
+    } else {
+      rawActs.forEach(a => {
+        if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method") {
+          liveQuickActs.push(a);
+        }
+      });
+    }
+    const completedBannerHtml = allDone ? `
+      <div class="ex-completed-banner">
+        <span class="ex-completed-banner-ico">✓</span>
+        <div style="min-width:0;">
+          <div style="font-weight:900; font-size:0.86rem; line-height:1.15;">${prefix ? esc(prefixLabel) + " · " : ""}Esercizio completato!</div>
+          <div style="font-size:0.73rem; color:#bbf7d0; opacity:0.92;">Prossima seduta (${esc(advice.methodLabel || "Auto")})</div>
+        </div>
+      </div>
+    ` : "";
     return `
+      ${completedBannerHtml}
       <div class="ex-live-advice advice-${esc(advice.action)}${allDone ? " completed" : ""}">
-        <div class="ex-live-advice-tag">${tagText}</div>
+        ${!allDone ? `<div class="ex-live-advice-tag">${tagText}</div>` : ""}
         <div style="font-weight:800;">${esc(advice.title)}</div>
         <div class="ex-advice-reason">${esc(advice.reason)}</div>
         ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
@@ -1812,8 +1902,13 @@
     dashEl.innerHTML = `
       <div class="workout-dashboard">
         ${resumedBannerHtml}
-        <div class="routine-meta-title">${esc(routine.name)}</div>
-        <div class="routine-meta-sub">${esc(routine.subtitle || "Scheda personalizzata")}</div>
+        <div class="dash-top-row">
+          <div style="min-width:0;">
+            <div class="routine-meta-title">${esc(routine.name)}</div>
+            <div class="routine-meta-sub">${esc(routine.subtitle || "Scheda personalizzata")}</div>
+          </div>
+          <span id="dashPctPill" class="dash-pct-pill ${m.pct >= 100 ? "done" : ""}">${m.pct}%</span>
+        </div>
 
         <div class="session-timer-bar">
           <div class="session-timer-left">
@@ -1833,15 +1928,15 @@
         <div class="live-metrics-grid">
           <div class="live-metric-box">
             <div id="dashSetsVal" class="live-metric-val green">${m.doneSets}/${m.totalSets}</div>
-            <div class="live-metric-label">Serie fatte</div>
+            <div class="live-metric-label">Serie</div>
           </div>
           <div class="live-metric-box">
             <div id="dashVolVal" class="live-metric-val">${formatInt(m.totalVolume)} kg</div>
-            <div class="live-metric-label">Volume seduta</div>
+            <div class="live-metric-label">Volume</div>
           </div>
           <div class="live-metric-box">
             <div id="dashOrmVal" class="live-metric-val amber">${m.best1RM > 0 ? formatDec(m.best1RM) + " kg" : "—"}</div>
-            <div class="live-metric-label">Miglior 1RM</div>
+            <div class="live-metric-label">Top 1RM</div>
           </div>
         </div>
 
@@ -1904,34 +1999,50 @@
         const ex = getEffectiveExercise(rawEx, draft);
         const setsData = draft.exercises[rawEx.id] || [];
         const isLocked = isExerciseLocked(draft, rawEx.id);
+        const isSkipped = isExerciseSkipped(draft, rawEx.id);
         const setsHtml = setsData.map((s, sIdx) => renderSingleSetItemHtml(ex, s, sIdx, "", isLocked)).join("");
         const exStep = S.getExerciseWeightStep(ex);
-        const allCardDone = setsData.length > 0 && setsData.every(s => s.done);
-        const isCollapsed = collapsedExerciseIds.has(rawEx.id);
+        const allCardDone = !isSkipped && setsData.length > 0 && setsData.every(s => s.done);
+        const isCollapsed = isSkipped || collapsedExerciseIds.has(rawEx.id);
         const sessMuscleSets = getSessionMusclePlannedSets(routine, draft, ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus));
 
         return `
-          <article class="card ${allCardDone ? "card-completed" : ""} ${isLocked ? "card-locked" : ""}" data-card-ex-id="${esc(rawEx.id)}">
+          <article class="card ${allCardDone ? "card-completed" : ""} ${isLocked ? "card-locked" : ""} ${isSkipped ? "card-skipped" : ""}" data-card-ex-id="${esc(rawEx.id)}">
             <div class="ex-header">
-              <div>
-                <h3 class="ex-title">${grp.index + 1}. ${esc(ex.name)}</h3>
+              <div class="ex-header-main">
+                <div class="ex-title-row">
+                  <span class="ex-num-chip">${String(grp.index + 1).padStart(2, "0")}</span>
+                  <h3 class="ex-title">${esc(ex.name)}</h3>
+                </div>
                 <div class="ex-badges">
+                  ${isSkipped ? `<span class="badge badge-skipped">⏭️ Saltato</span>` : ""}
                   ${isLocked ? `<span class="badge badge-locked">🔒 Bloccato</span>` : ""}
                   ${allCardDone ? `<span class="badge badge-done-card">✓ Completato</span>` : ""}
                   <span class="badge ${getFocusBadgeClass(ex.focus)}">${esc(ex.focus || "Ipertrofia")}</span>
                   <span class="badge badge-muscle">${esc(ex.muscleGroup || "Altro")}</span>
-                  ${renderExerciseDeltaBadge(ex, setsData)}
+                  ${!isSkipped ? renderExerciseDeltaBadge(ex, setsData) : ""}
+                  ${(!isSkipped && !isLocked) ? `<button type="button" class="btn-skip-pill js-skip-ex" data-skip-ids="${esc(rawEx.id)}" title="Salta questo esercizio oggi">⏭️ Salta</button>` : ""}
                 </div>
               </div>
               <div class="ex-header-actions">
-                ${allCardDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(rawEx.id)}">${isCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
-                <button type="button" class="btn-icon js-temp-swap-ex" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Sostituisci esercizio solo per oggi (macchinario occupato)" aria-label="Sostituisci solo oggi">🔄</button>
-                <button type="button" class="btn-icon ${isLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(rawEx.id)}" data-locked="${isLocked ? "1" : "0"}" title="${isLocked ? "Sblocca esercizio per correggere" : "Blocca dati esercizio"}" aria-label="${isLocked ? "Sblocca" : "Blocca"}">${isLocked ? "🔒" : "🔓"}</button>
-                <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><line x1="10" y1="2" x2="14" y2="2"/></svg>
-                </button>
+                ${isSkipped
+                  ? `<button type="button" class="btn-rest-pill js-unskip-ex" data-skip-ids="${esc(rawEx.id)}">↩ Ripristina</button>`
+                  : `
+                    ${allCardDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(rawEx.id)}">${isCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
+                    <button type="button" class="btn-icon js-temp-swap-ex" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Sostituisci esercizio solo per oggi (macchinario occupato)" aria-label="Sostituisci solo oggi">🔄</button>
+                    <button type="button" class="btn-icon ${isLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(rawEx.id)}" data-locked="${isLocked ? "1" : "0"}" title="${isLocked ? "Sblocca esercizio per correggere" : "Blocca dati esercizio"}" aria-label="${isLocked ? "Sblocca" : "Blocca"}">${isLocked ? "🔒" : "🔓"}</button>
+                    <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><line x1="10" y1="2" x2="14" y2="2"/></svg>
+                    </button>
+                  `}
               </div>
             </div>
+
+            ${isSkipped ? `
+              <div class="ex-skip-banner">
+                <span>⏭️ Saltato per oggi · escluso da serie e storico</span>
+              </div>
+            ` : ""}
 
             ${ex._isTempSwap ? `
               <div class="ex-temp-swap-banner">
@@ -1952,7 +2063,7 @@
               <div class="ex-context-zone">
                 <div class="ex-section-label">
                   <span>Contesto &amp; Riferimento</span>
-                  <span style="color:var(--text); text-transform:none; letter-spacing:0;">🎯 ${setsData.length} × ${esc(ex.repsTarget)}</span>
+                  <span class="ex-target-chip">🎯 ${setsData.length} × ${esc(ex.repsTarget)}</span>
                 </div>
                 ${ex.note ? `<div class="ex-note-box"><span>💡 ${esc(ex.note)}</span></div>` : ""}
                 ${renderLastSummaryHtml(ex, isLocked, { sessionMuscleSets: sessMuscleSets, plannedSets: setsData.filter(s => !s.warmup).length || ex.sets, isSuperset: false })}
@@ -1964,14 +2075,26 @@
                   <span>Compila Serie &amp; Parametri</span>
                 </div>
                 <div class="ex-params-bar">
-                  <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(rawEx.id)}" data-name="${esc(ex.name)}" title="Tocca per cambiare la durata del recupero">
-                    ⏱️ Rec: <strong>${formatRestBadge(ex.restSec)}</strong> ✎
+                  <button type="button" class="ex-param-slot js-edit-rest" data-ex-ids="${esc(rawEx.id)}" data-name="${esc(ex.name)}" title="Tocca per cambiare la durata del recupero">
+                    <span class="ex-param-ico">⏱️</span>
+                    <span class="ex-param-txt">
+                      <span class="ex-param-lbl">Recupero</span>
+                      <span class="ex-param-val">${formatRestBadge(ex.restSec)} ✎</span>
+                    </span>
                   </button>
-                  <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx.id)}" title="Tocca per cambiare di quanti kg salgono + / − su questo esercizio">
-                    ⚖️ ±${formatDec(exStep)} kg ✎
+                  <button type="button" class="ex-param-slot js-edit-weight-step" data-ex-id="${esc(rawEx.id)}" title="Tocca per cambiare di quanti kg salgono + / − su questo esercizio">
+                    <span class="ex-param-ico">⚖️</span>
+                    <span class="ex-param-txt">
+                      <span class="ex-param-lbl">Passo</span>
+                      <span class="ex-param-val">±${formatDec(exStep)} kg</span>
+                    </span>
                   </button>
-                  <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx.id)}" title="Aggiungi o modifica nota esercizio">
-                    📝 ${ex.note ? "Nota ✎" : "+ Nota"}
+                  <button type="button" class="ex-param-slot js-edit-note" data-ex-id="${esc(rawEx.id)}" title="Aggiungi o modifica nota esercizio">
+                    <span class="ex-param-ico">📝</span>
+                    <span class="ex-param-txt">
+                      <span class="ex-param-lbl">Nota</span>
+                      <span class="ex-param-val">${ex.note ? "Modifica" : "+ Aggiungi"}</span>
+                    </span>
                   </button>
                 </div>
 
@@ -1990,10 +2113,10 @@
                 <div class="ex-footer-actions">
                   <div class="set-adjust-group">
                     <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""}>+ Serie</button>
-                    <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(rawEx.id)}" ${(setsData.length <= 1 || isLocked) ? "disabled" : ""}>- Serie</button>
+                    <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(rawEx.id)}" ${(setsData.length <= 1 || isLocked) ? "disabled" : ""}>− Serie</button>
                     ${setsData.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm js-copy-w1" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Copia il peso della 1ª serie allenante sulle serie successive">= Peso</button>` : ""}
                   </div>
-                  <button type="button" class="btn-rest-pill js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
+                  <button type="button" class="btn-rest-pill is-primary-rest js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
                 </div>
               </div>
 
@@ -2018,10 +2141,11 @@
       const prA = getBestHistorical1RM(ex1);
       const prB = getBestHistorical1RM(ex2);
       const isSsLocked = isExerciseLocked(draft, rawEx1.id) && isExerciseLocked(draft, rawEx2.id);
+      const isSsSkipped = isExerciseSkipped(draft, rawEx1.id) && isExerciseSkipped(draft, rawEx2.id);
       const ssLockIds = `${rawEx1.id},${rawEx2.id}`;
       const ssDisAttr = isSsLocked ? "disabled" : "";
-      const allSsDone = setsA.length > 0 && setsB.length > 0 && setsA.every(s => s.done) && setsB.every(s => s.done);
-      const isSsCollapsed = collapsedExerciseIds.has(grp.groupId);
+      const allSsDone = !isSsSkipped && setsA.length > 0 && setsB.length > 0 && setsA.every(s => s.done) && setsB.every(s => s.done);
+      const isSsCollapsed = isSsSkipped || collapsedExerciseIds.has(grp.groupId);
       const sessMuscleSetsA = getSessionMusclePlannedSets(routine, draft, ex1.muscleGroup || S.inferMuscleGroup(ex1.name, ex1.focus));
       const sessMuscleSetsB = getSessionMusclePlannedSets(routine, draft, ex2.muscleGroup || S.inferMuscleGroup(ex2.name, ex2.focus));
 
@@ -2123,26 +2247,44 @@
       }
 
       return `
-        <article class="card card-superset ${allSsDone ? "card-completed" : ""} ${isSsLocked ? "card-locked" : ""}">
+        <article class="card card-superset ${allSsDone ? "card-completed" : ""} ${isSsLocked ? "card-locked" : ""} ${isSsSkipped ? "card-skipped" : ""}">
           <div class="ex-header">
-            <div>
-              <div class="ex-badges" style="margin-bottom:6px;">
+            <div class="ex-header-main">
+              <div class="ex-badges" style="margin-bottom:8px;">
+                ${isSsSkipped ? `<span class="badge badge-skipped">⏭️ Saltata</span>` : ""}
                 ${isSsLocked ? `<span class="badge badge-locked">🔒 Bloccato</span>` : ""}
                 ${allSsDone ? `<span class="badge badge-done-card">✓ Completato</span>` : ""}
-                <span class="badge badge-ss">🔗 SUPERSERIE · ${idx1 + 1} + ${idx2 + 1}</span>
+                <span class="badge badge-ss">🔗 SUPERSERIE · ${String(idx1 + 1).padStart(2, "0")} + ${String(idx2 + 1).padStart(2, "0")}</span>
                 <span class="badge badge-muscle">${esc(ex1.muscleGroup)} + ${esc(ex2.muscleGroup)}</span>
+                ${(!isSsSkipped && !isSsLocked) ? `<button type="button" class="btn-skip-pill js-skip-ex" data-skip-ids="${esc(ssLockIds)}" title="Salta questa superserie oggi">⏭️ Salta</button>` : ""}
               </div>
-              <h3 class="ex-title" style="margin-bottom:2px;">A. ${esc(ex1.name)}</h3>
-              <h3 class="ex-title" style="color:#e9d5ff;">B. ${esc(ex2.name)}</h3>
+              <div class="ex-title-row" style="margin-bottom:5px;">
+                <span class="ss-letter-chip">A</span>
+                <h3 class="ex-title">${esc(ex1.name)}</h3>
+              </div>
+              <div class="ex-title-row" style="margin-bottom:0;">
+                <span class="ss-letter-chip is-b">B</span>
+                <h3 class="ex-title" style="color:#e9d5ff;">${esc(ex2.name)}</h3>
+              </div>
             </div>
             <div class="ex-header-actions">
-              ${allSsDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(grp.groupId)}">${isSsCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
-              <button type="button" class="btn-icon ${isSsLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(ssLockIds)}" data-locked="${isSsLocked ? "1" : "0"}" title="${isSsLocked ? "Sblocca superserie per correggere" : "Blocca dati superserie"}" aria-label="${isSsLocked ? "Sblocca" : "Blocca"}">${isSsLocked ? "🔒" : "🔓"}</button>
-              <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><line x1="10" y1="2" x2="14" y2="2"/></svg>
-              </button>
+              ${isSsSkipped
+                ? `<button type="button" class="btn-rest-pill js-unskip-ex" data-skip-ids="${esc(ssLockIds)}">↩ Ripristina</button>`
+                : `
+                  ${allSsDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(grp.groupId)}">${isSsCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
+                  <button type="button" class="btn-icon ${isSsLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(ssLockIds)}" data-locked="${isSsLocked ? "1" : "0"}" title="${isSsLocked ? "Sblocca superserie per correggere" : "Blocca dati superserie"}" aria-label="${isSsLocked ? "Sblocca" : "Blocca"}">${isSsLocked ? "🔒" : "🔓"}</button>
+                  <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><line x1="10" y1="2" x2="14" y2="2"/></svg>
+                  </button>
+                `}
             </div>
           </div>
+
+          ${isSsSkipped ? `
+            <div class="ex-skip-banner">
+              <span>⏭️ Superserie saltata per oggi · esclusa da serie e storico</span>
+            </div>
+          ` : ""}
 
           ${isSsLocked ? `
             <div class="ex-lock-banner">
@@ -2157,13 +2299,13 @@
           <div class="ex-context-zone">
             <div class="ex-section-label">
               <span>Contesto &amp; Riferimento</span>
-              <span style="color:var(--text); text-transform:none; letter-spacing:0;">🎯 A: ${setsA.length}×${esc(ex1.repsTarget)} · B: ${setsB.length}×${esc(ex2.repsTarget)}</span>
+              <span class="ex-target-chip">🎯 A: ${setsA.length}×${esc(ex1.repsTarget)} · B: ${setsB.length}×${esc(ex2.repsTarget)}</span>
             </div>
             ${ex1._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 A solo oggi (al posto di ${esc(ex1._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx1.id)}">Ripristina</button></div>` : ""}
             ${ex1.note ? `<div class="ex-note-box"><span>💡 A: ${esc(ex1.note)}</span></div>` : ""}
             ${renderLastSummaryHtml(ex1, isSsLocked, { sessionMuscleSets: sessMuscleSetsA, plannedSets: setsA.filter(s => !s.warmup).length || ex1.sets, isSuperset: true })}
 
-            <div style="margin-top:8px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.18);">
+            <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border);">
               ${ex2._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 B solo oggi (al posto di ${esc(ex2._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx2.id)}">Ripristina</button></div>` : ""}
               ${ex2.note ? `<div class="ex-note-box"><span>💡 B: ${esc(ex2.note)}</span></div>` : ""}
               ${renderLastSummaryHtml(ex2, isSsLocked, { sessionMuscleSets: sessMuscleSetsB, plannedSets: setsB.filter(s => !s.warmup).length || ex2.sets, isSuperset: true })}
@@ -2175,9 +2317,9 @@
             <div class="ex-section-label">
               <span>Compila Giri &amp; Parametri</span>
             </div>
-            <div class="ex-params-bar">
+            <div class="ex-params-bar is-ss">
               <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(ssLockIds)}" data-name="${esc(sharedLabel)}" title="Tocca per regolare la durata del recupero">
-                ⏱️ Rec: <strong>${formatRestBadge(sharedRestSec)}</strong> ✎
+                ⏱️ Rec <strong>${formatRestBadge(sharedRestSec)}</strong> ✎
               </button>
               <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx1.id)}" title="Modifica incremento kg per A">⚖️ A ±${formatDec(stepA)} kg ✎</button>
               <button type="button" class="badge badge-step editable js-edit-weight-step" data-ex-id="${esc(rawEx2.id)}" title="Modifica incremento kg per B">⚖️ B ±${formatDec(stepB)} kg ✎</button>
@@ -2190,16 +2332,16 @@
             <div class="sets-list ${isSsLocked ? "locked-inputs-area" : ""}">${roundsHtml}${extraHtml}</div>
 
             <!-- UNICO BLOCCO TIMER & SERIE CONDIVISO IN FONDO -->
-            <div class="ss-shared-footer" style="margin-top:8px;">
+            <div class="ss-shared-footer" style="margin-top:10px;">
               <div class="ss-shared-timer-row">
-                <button type="button" class="btn btn-secondary btn-sm js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}">⏱️ Avvia recupero ${sharedRestSec}s</button>
+                <button type="button" class="btn-rest-pill is-primary-rest js-manual-rest" data-ex-ids="${esc(ssLockIds)}" data-rest="${sharedRestSec}" data-name="${esc(sharedLabel)}">⏱️ Avvia recupero ${sharedRestSec}s</button>
               </div>
               <div class="ss-footer-btns">
                 <button type="button" class="btn btn-secondary btn-sm js-add-ss-round" data-ex-a="${esc(ex1.id)}" data-ex-b="${esc(ex2.id)}" ${ssDisAttr}>+ Giro</button>
                 <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex1.id)}" ${ssDisAttr}>+1 A</button>
-                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex1.id)}" ${(setsA.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 A</button>
+                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex1.id)}" ${(setsA.length <= 1 || isSsLocked) ? "disabled" : ""}>−1 A</button>
                 <button type="button" class="btn btn-secondary btn-sm js-add-set" data-ex-id="${esc(ex2.id)}" ${ssDisAttr}>+1 B</button>
-                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>-1 B</button>
+                <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>−1 B</button>
               </div>
             </div>
           </div>
@@ -2562,6 +2704,22 @@
         return;
       }
 
+      const skipBtn = target.closest(".js-skip-ex");
+      if (skipBtn) {
+        hapticTap(12);
+        const ids = (skipBtn.dataset.skipIds || "").split(",").filter(Boolean);
+        if (ids.length) skipExercises(routine, draft, ids);
+        return;
+      }
+
+      const unskipBtn = target.closest(".js-unskip-ex");
+      if (unskipBtn) {
+        hapticTap(12);
+        const ids = (unskipBtn.dataset.skipIds || "").split(",").filter(Boolean);
+        if (ids.length) unskipExercises(draft, ids);
+        return;
+      }
+
       const coachBtn = target.closest(".js-coach-action");
       if (coachBtn) {
         hapticTap(12);
@@ -2581,7 +2739,14 @@
         const panel = container ? container.querySelector(".ex-reasoning-panel") : null;
         if (panel) {
           const opened = panel.classList.toggle("open");
-          reasonBtn.textContent = opened ? "🧠 Nascondi" : "🧠 Ragionamento";
+          reasonBtn.classList.toggle("open", opened);
+          reasonBtn.setAttribute("aria-expanded", opened ? "true" : "false");
+          const labelSpan = reasonBtn.querySelector("span");
+          if (labelSpan) {
+            labelSpan.textContent = opened ? "🧠 Nascondi spiegazione" : "🧠 Spiegazione";
+          } else {
+            reasonBtn.textContent = opened ? "🧠 Nascondi spiegazione ▴" : "🧠 Spiegazione ▾";
+          }
         }
         return;
       }
@@ -2699,6 +2864,7 @@
     let best1RM = 0;
 
     for (const rawEx of routine.exercises) {
+      if (isExerciseSkipped(draft, rawEx.id)) continue;
       const ex = getEffectiveExercise(rawEx, draft);
       const doneList = (draft.exercises[rawEx.id] || []).filter(s => s.done);
       if (doneList.length > 0) {
@@ -5646,10 +5812,27 @@
     }
   }
 
+  function syncNativeSessionPill() {
+    if (!state || !T || typeof T.syncSessionPill !== "function") return;
+    const enabled = Boolean(state.prefs && state.prefs.persistentNotchPill !== false && state.prefs.notifications !== false);
+    const activeRoutine = (state.routines || []).find(r => r.id === state.activeRoutineId) || (state.routines || [])[0];
+    const routineName = activeRoutine ? activeRoutine.name : "";
+    const sess = state.activeSession || {};
+    const startMs = (sess.startedAtMs > 0 && !sess.isPaused)
+      ? Math.max(0, Date.now() - (T.getSessionElapsedSec ? T.getSessionElapsedSec() * 1000 : 0))
+      : 0;
+    T.syncSessionPill(enabled, routineName, startMs);
+  }
+
   async function renderAlarmSoundStatus() {
     const lineEl = document.getElementById("alarmSoundStatusLine");
     const pickBtn = document.getElementById("btnPickAlarmSound");
     const resetBtn = document.getElementById("btnResetAlarmSound");
+    const volSlider = document.getElementById("prefAlarmVolume");
+    const volLabel = document.getElementById("alarmVolumeValue");
+    const savedPct = Math.min(100, Math.max(5, Math.round(Number(state && state.prefs ? state.prefs.alarmVolume : 85) || 85)));
+    if (volSlider) volSlider.value = String(savedPct);
+    if (volLabel) volLabel.textContent = `${savedPct}%`;
     if (!lineEl || !T.getAlarmSoundInfo) return;
     try {
       const info = await T.getAlarmSoundInfo();
@@ -5678,6 +5861,8 @@
     document.getElementById("prefAutoRest").checked = Boolean(state.prefs.autoRest);
     document.getElementById("prefSound").checked = Boolean(state.prefs.sound);
     document.getElementById("prefNotifications").checked = Boolean(state.prefs.notifications);
+    const notchPillEl = document.getElementById("prefPersistentNotchPill");
+    if (notchPillEl) notchPillEl.checked = state.prefs.persistentNotchPill !== false;
     document.getElementById("prefWakeLock").checked = Boolean(state.prefs.wakeLock);
     const rirAdvEl = document.getElementById("prefUseRirInAdvice");
     if (rirAdvEl) rirAdvEl.checked = state.prefs.useRirInAdvice !== false;
@@ -6093,6 +6278,34 @@
       }
     });
 
+    const volSlider = document.getElementById("prefAlarmVolume");
+    const volLabel = document.getElementById("alarmVolumeValue");
+    if (volSlider) {
+      const applyVol = async shouldPersist => {
+        const val = Math.min(100, Math.max(5, Math.round(Number(volSlider.value) || 85)));
+        state.prefs.alarmVolume = val;
+        if (volLabel) volLabel.textContent = `${val}%`;
+        if (T.setAlarmVolume) await T.setAlarmVolume(val);
+        if (shouldPersist) persist();
+      };
+      volSlider.addEventListener("input", () => applyVol(false));
+      volSlider.addEventListener("change", () => applyVol(true));
+    }
+
+    const notchPillToggle = document.getElementById("prefPersistentNotchPill");
+    if (notchPillToggle) {
+      notchPillToggle.addEventListener("change", e => {
+        state.prefs.persistentNotchPill = e.target.checked;
+        persist();
+        syncNativeSessionPill();
+        showToast(
+          e.target.checked
+            ? "Pillola notch (GYM) attivata"
+            : "Pillola notch disattivata (resta solo durante i recuperi)"
+        );
+      });
+    }
+
     const testAlarmBtn = document.getElementById("btnTestAlarmSound");
     if (testAlarmBtn) {
       testAlarmBtn.addEventListener("click", async () => {
@@ -6165,10 +6378,12 @@
         }
         state.prefs.notifications = true;
         persist();
+        syncNativeSessionPill();
       } else {
         state.prefs.notifications = false;
         persist();
         T.cancelRestNotification();
+        syncNativeSessionPill();
       }
     });
 
@@ -6408,6 +6623,8 @@
     renderRecoveryBanner();
     renderTrainView();
     syncScreenWakeLock();
+    if (T.setAlarmVolume) T.setAlarmVolume(state.prefs.alarmVolume);
+    syncNativeSessionPill();
 
     if (navigator.storage && typeof navigator.storage.persist === "function") {
       navigator.storage.persist().catch(() => {});
@@ -6445,6 +6662,9 @@
     detectDeloadNeed,
     executeCoachAction,
     getEffectiveExercise,
-    reopenHistorySession
+    reopenHistorySession,
+    lockExercisesAndRecalculate,
+    skipExercises,
+    unskipExercises
   };
 })(window);

@@ -116,11 +116,56 @@ public class RestTimerPlugin extends Plugin {
         String uri = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_URI, "");
         String title = prefs.getString(RestTimerNotificationHelper.KEY_CUSTOM_SOUND_TITLE, "");
         boolean isCustom = uri != null && !uri.trim().isEmpty();
+        float volume = RestAlarmPlayer.getSavedVolume(getContext());
 
         JSObject ret = new JSObject();
         ret.put("mode", isCustom ? "custom" : "default");
         ret.put("uri", isCustom ? uri : "");
         ret.put("title", isCustom && title != null && !title.trim().isEmpty() ? title : DEFAULT_SOUND_LABEL);
+        ret.put("volume", Math.round(volume * 100));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setAlarmVolume(PluginCall call) {
+        double rawPct = 85.0;
+        Object raw = call.getData() != null ? call.getData().opt("volume") : null;
+        if (raw instanceof Number) {
+            rawPct = ((Number) raw).doubleValue();
+        } else if (raw instanceof String) {
+            try {
+                rawPct = Double.parseDouble(((String) raw).trim());
+            } catch (NumberFormatException ignored) {}
+        }
+        float normalized = (float) (rawPct > 1.0 ? rawPct / 100.0 : rawPct);
+        float clamped = Math.max(0.05f, Math.min(1.0f, normalized));
+
+        getContext().getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(RestTimerNotificationHelper.KEY_ALARM_VOLUME, clamped)
+            .apply();
+        RestAlarmPlayer.updateLiveVolume(getContext(), clamped);
+
+        JSObject ret = new JSObject();
+        ret.put("volume", Math.round(clamped * 100));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void startSessionPill(PluginCall call) {
+        String routineName = call.getString("routineName", "");
+        long sessionStartMs = extractLong(call, "sessionStartMs");
+        RestTimerNotificationHelper.startSessionPill(getContext(), routineName, sessionStartMs);
+        JSObject ret = new JSObject();
+        ret.put("active", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopSessionPill(PluginCall call) {
+        RestTimerNotificationHelper.stopSessionPill(getContext());
+        JSObject ret = new JSObject();
+        ret.put("active", false);
         call.resolve(ret);
     }
 

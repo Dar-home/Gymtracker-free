@@ -134,6 +134,12 @@
     return !activation || activation.hasBeenActive;
   }
 
+  function getWebVolumeGain() {
+    const prefs = getPrefs();
+    const pct = Math.min(100, Math.max(5, Number(prefs && prefs.alarmVolume) || 85));
+    return Math.pow(pct / 100, 1.5);
+  }
+
   function playCountdownTick() {
     const prefs = getPrefs();
     if (!prefs.sound) return;
@@ -143,10 +149,11 @@
       const t0 = audioCtx.currentTime;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
+      const peak = Math.max(0.01, 0.16 * getWebVolumeGain());
       osc.type = "sine";
       osc.frequency.setValueAtTime(660, t0);
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.14, t0 + 0.006);
+      gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.006);
       gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.06);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
@@ -162,6 +169,7 @@
       unlockAudio();
       if (audioCtx) {
         const now = audioCtx.currentTime;
+        const peak = Math.max(0.02, 0.42 * getWebVolumeGain());
         // Sequenza più morbida e meno acuta (D6-F6-D6-A6) con triangle + lowpass
         const pattern = [
           { freq: 1174.66, start: 0.00, dur: 0.10 },
@@ -186,8 +194,8 @@
           oscSub.frequency.setValueAtTime(note.freq * 0.5, t0);
 
           gain.gain.setValueAtTime(0.001, t0);
-          gain.gain.exponentialRampToValueAtTime(0.38, t0 + 0.01);
-          gain.gain.setValueAtTime(0.38, t0 + Math.max(0.02, note.dur - 0.03));
+          gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.01);
+          gain.gain.setValueAtTime(peak, t0 + Math.max(0.02, note.dur - 0.03));
           gain.gain.exponentialRampToValueAtTime(0.001, t0 + note.dur);
 
           oscMain.connect(gain);
@@ -334,6 +342,41 @@
       return { mode: "default", uri: "", title: "Suono GymTracker (predefinito)" };
     }
     return await nativePlugin.resetAlarmSound();
+  }
+
+  async function setAlarmVolume(volumePct) {
+    const clamped = Math.min(100, Math.max(5, Math.round(Number(volumePct) || 85)));
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (nativePlugin && typeof nativePlugin.setAlarmVolume === "function") {
+      try {
+        await nativePlugin.setAlarmVolume({ volume: clamped });
+      } catch { /* ignorato */ }
+    }
+    return clamped;
+  }
+
+  async function syncSessionPill(enabled, routineName, sessionStartMs) {
+    const nativePlugin = getNativeRestTimerPlugin();
+    if (!nativePlugin) return false;
+    const prefs = getPrefs();
+    const shouldShow = Boolean(enabled && prefs.notifications !== false && prefs.persistentNotchPill !== false);
+    try {
+      if (shouldShow && typeof nativePlugin.startSessionPill === "function") {
+        if (!nativePermRequestedOnce) {
+          nativePermRequestedOnce = true;
+          await ensureNativeNotificationReady();
+        }
+        await nativePlugin.startSessionPill({
+          routineName: String(routineName || ""),
+          sessionStartMs: Math.max(0, Math.round(Number(sessionStartMs) || 0))
+        });
+        return true;
+      } else if (typeof nativePlugin.stopSessionPill === "function") {
+        await nativePlugin.stopSessionPill();
+        return false;
+      }
+    } catch { /* ignorato */ }
+    return false;
   }
 
   function syncActiveRestSoundPref() {
@@ -551,6 +594,16 @@
     if (ctx.onTick) ctx.onTick();
   }
 
+  function pauseSessionTimer() {
+    const session = getActiveSession();
+    if (!session || !session.startedAtMs || session.isPaused) return false;
+    session.pauseStartMs = Date.now();
+    session.isPaused = true;
+    persist();
+    if (ctx.onTick) ctx.onTick();
+    return true;
+  }
+
   function resetSessionTimer() {
     const session = getActiveSession();
     if (!session) return;
@@ -755,6 +808,8 @@
     getAlarmSoundInfo,
     pickAlarmSound,
     resetAlarmSound,
+    setAlarmVolume,
+    syncSessionPill,
     syncActiveRestSoundPref,
     getCapacitorLocalNotifications,
     ensureNativeNotificationReady,
@@ -763,6 +818,7 @@
     startSessionIfIdle,
     setActiveRoutineContext,
     toggleSessionPause,
+    pauseSessionTimer,
     resetSessionTimer,
     setSessionElapsedSec,
     getSessionElapsedSec,

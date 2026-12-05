@@ -137,7 +137,11 @@
   function resolveAdviceStep(ex, topWeight, prefs) {
     const customStep = ex && S.parseNum(ex.weightStep);
     if (customStep > 0) return Math.round(customStep * 100) / 100;
-    if (S.isHeavyLegExercise(ex && ex.muscleGroup, ex && ex.name)) return 10;
+    if (S.isHeavyLegExercise(ex && ex.muscleGroup, ex && ex.name)) {
+      if (topWeight >= 70) return 10;
+      if (topWeight >= 35) return 5;
+      return S.normalizeWeightStep(prefs && prefs.weightStep);
+    }
     if (topWeight >= 30) return 5;
     return S.normalizeWeightStep(prefs && prefs.weightStep);
   }
@@ -827,14 +831,33 @@
             ]
           };
         } else {
+          const isAscendingRamp = facts.setPattern === "ascending";
+          const topThreshold = facts.topWeight * 0.96;
           const perSetPlan = [];
           const upgradedIndices = [];
+          let workingSetCount = 0;
+
           for (let i = 0; i < facts.plannedSets; i++) {
             const prev = facts.validSets[i] || facts.validSets[facts.validSets.length - 1];
             const prevRir = facts.useRir ? parseRirNumeric(prev.rir) : null;
+            const isLighterRampSet = prev.weight < topThreshold;
             const setReady = prev.reps >= facts.range.max && !(prevRir === 0 && facts.stepJumpPct > 10);
+
+            if (isAscendingRamp && isLighterRampSet) {
+              // Serie di avvicinamento/piramidale crescente: non scavalca mai il carico top
+              perSetPlan.push({
+                weight: prev.weight,
+                reps: Math.min(facts.range.max, Math.max(facts.range.min, prev.reps))
+              });
+              continue;
+            }
+
+            workingSetCount++;
             if (setReady) {
-              const nw = Math.round((prev.weight + facts.adviceStep) * 100) / 100;
+              let nw = Math.round((prev.weight + facts.adviceStep) * 100) / 100;
+              if (isLighterRampSet && nw > facts.topWeight) {
+                nw = facts.topWeight;
+              }
               perSetPlan.push({ weight: nw, reps: facts.range.min });
               upgradedIndices.push(i + 1);
             } else {
@@ -845,7 +868,16 @@
             }
           }
 
-          if (upgradedIndices.length === facts.plannedSets) {
+          if (isAscendingRamp) {
+            reasoning.push({
+              icon: "📶",
+              label: "Serie a carico crescente rilevate",
+              detail: `Carichi da ${formatDec(facts.minWeight)} a ${formatDec(facts.topWeight)} kg: la progressione viene valutata sulle serie al carico top (${formatDec(facts.topWeight)} kg) senza far scavalcare le serie più leggere.`
+            });
+          }
+
+          const allWorkingUpgraded = workingSetCount > 0 && upgradedIndices.length === workingSetCount;
+          if (!isAscendingRamp && upgradedIndices.length === facts.plannedSets) {
             result = {
               action: "increase",
               title: `📈 Aumenta tutte le serie a ${formatDec(perSetPlan[0].weight)} kg (+${formatDec(facts.adviceStep)} kg)`,
@@ -857,6 +889,23 @@
                 type: "apply_sets",
                 primary: true,
                 label: `Applica ${formatDec(perSetPlan[0].weight)} kg × ${facts.range.min}`,
+                payload: { sets: perSetPlan }
+              }]
+            };
+          } else if (isAscendingRamp && allWorkingUpgraded) {
+            const topNewW = perSetPlan[upgradedIndices[0] - 1].weight;
+            const summaryTxt = perSetPlan.map((s, idx) => `S${idx + 1}: ${formatDec(s.weight)}×${s.reps}`).join(" · ");
+            result = {
+              action: "increase",
+              title: `📈 Carico top pronto → ${formatDec(topNewW)} kg (+${formatDec(facts.adviceStep)} kg)`,
+              reason: `Hai chiuso ${facts.range.max}+ rip. sul carico top (${formatDec(facts.topWeight)} kg). Piano consigliato: ${summaryTxt}.`,
+              suggestedWeight: topNewW,
+              suggestedReps: facts.range.min,
+              suggestedSets: perSetPlan,
+              actions: [{
+                type: "apply_sets",
+                primary: true,
+                label: `Applica piano (${summaryTxt})`,
                 payload: { sets: perSetPlan }
               }]
             };
@@ -882,11 +931,21 @@
               }]
             };
           } else {
-            const targetR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps) + 1));
+            const topSetsOnly = isAscendingRamp
+              ? facts.validSets.filter(s => s.weight >= topThreshold)
+              : facts.validSets;
+            const refAvgReps = topSetsOnly.length
+              ? topSetsOnly.reduce((a, b) => a + b.reps, 0) / topSetsOnly.length
+              : facts.avgReps;
+            const targetR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(refAvgReps) + 1));
             result = {
               action: "maintain",
-              title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg · punta a +1 rip.`,
-              reason: `Nessuna serie ha ancora chiuso ${facts.range.max} rip.: aggiungi ripetizioni pulite verso il tetto del range.`,
+              title: isAscendingRamp
+                ? `🎯 Mantieni ${formatDec(facts.topWeight)} kg sul carico top · punta a ${targetR} rip.`
+                : `🎯 Mantieni ${formatDec(facts.topWeight)} kg · punta a +1 rip.`,
+              reason: isAscendingRamp
+                ? `Carico crescente (${formatDec(facts.minWeight)} → ${formatDec(facts.topWeight)} kg): consolida le ripetizioni sul carico top prima di salire.`
+                : `Nessuna serie ha ancora chiuso ${facts.range.max} rip.: aggiungi ripetizioni pulite verso il tetto del range.`,
               suggestedWeight: facts.topWeight,
               suggestedReps: targetR,
               suggestedSets: perSetPlan,
@@ -1219,6 +1278,11 @@
     // ------------------------------------------------------------------
     const tips = [];
     const actions = Array.isArray(result.actions) ? result.actions.slice() : [];
+
+    // 0. Suggerimento warm-up se serie iniziali più leggere in piramidale crescente
+    if (facts.setPattern === "ascending" && facts.minWeight > 0 && facts.minWeight < facts.topWeight * 0.9) {
+      tips.push(`🔥 Se le prime serie più leggere (${formatDec(facts.minWeight)} kg) erano riscaldamento, tocca il numero a sinistra per marcarle come W.`);
+    }
 
     // 1. Aumento automatico numero di serie (3 -> 4)
     if (setProg) {

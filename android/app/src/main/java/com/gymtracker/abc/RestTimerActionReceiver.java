@@ -20,6 +20,11 @@ public class RestTimerActionReceiver extends BroadcastReceiver {
         String exerciseName = prefs.getString(RestTimerNotificationHelper.KEY_EXERCISE_NAME, "");
         boolean soundEnabled = prefs.getBoolean(RestTimerNotificationHelper.KEY_SOUND_ENABLED, true);
 
+        if (RestTimerNotificationHelper.ACTION_HIDE_SESSION.equals(action)) {
+            RestTimerNotificationHelper.stopSessionPill(context);
+            return;
+        }
+
         if (RestTimerNotificationHelper.ACTION_STOP.equals(action)) {
             prefs.edit()
                 .putString(RestTimerNotificationHelper.KEY_LAST_ACTION, "stop")
