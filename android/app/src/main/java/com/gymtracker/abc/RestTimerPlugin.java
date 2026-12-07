@@ -23,6 +23,7 @@ public class RestTimerPlugin extends Plugin {
 
     private static final String DEFAULT_SOUND_LABEL = "Suono GymTracker (predefinito)";
     private static WeakReference<RestTimerPlugin> instanceRef = new WeakReference<>(null);
+    private static volatile boolean processUiBootedOnce = false;
 
     @Override
     public void load() {
@@ -270,6 +271,12 @@ public class RestTimerPlugin extends Plugin {
         ret.put("exerciseName", prefs.getString(RestTimerNotificationHelper.KEY_EXERCISE_NAME, ""));
         ret.put("alarmActive", RestAlarmPlayer.isPlaying());
         ret.put("notificationsEnabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+        boolean isCold = !processUiBootedOnce;
+        ret.put("coldProcessStart", isCold);
+        Boolean consumeCold = call.getBoolean("consumeColdLaunch", false);
+        if (Boolean.TRUE.equals(consumeCold)) {
+            processUiBootedOnce = true;
+        }
         call.resolve(ret);
     }
 

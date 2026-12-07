@@ -321,7 +321,16 @@
       max-width: 100%;
       min-width: 0;
       overflow-x: clip;
+      scroll-margin-top: 14px;
       box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    @keyframes cardJumpFlash {
+      0% { box-shadow: 0 0 0 2.5px rgba(56, 189, 248, 0.92), 0 0 28px rgba(56, 189, 248, 0.48); border-color: rgba(56, 189, 248, 0.95); }
+      100% { box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+    }
+    .card.card-jump-highlight {
+      animation: cardJumpFlash 1.35s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .card-superset {
@@ -1987,6 +1996,62 @@
       transform: translateX(-50%) translateY(0);
     }
 
+    /* Pulsante flottante: salta al prossimo esercizio da eseguire */
+    .jump-next-fab {
+      position: fixed;
+      right: max(14px, calc(50% - 276px));
+      bottom: calc(var(--nav-height) + 14px + env(safe-area-inset-bottom, 0px));
+      z-index: 44;
+      display: none;
+      align-items: center;
+      gap: 7px;
+      max-width: min(268px, calc(100vw - 28px));
+      min-height: 42px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(11, 21, 41, 0.94);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      border: 1px solid rgba(56, 189, 248, 0.62);
+      color: #e0f2fe;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68), 0 0 18px rgba(56, 189, 248, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      transition: bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1), transform 0.12s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .jump-next-fab.visible { display: inline-flex; }
+    .jump-next-fab.is-finish {
+      border-color: rgba(74, 222, 128, 0.72);
+      background: rgba(7, 29, 19, 0.95);
+      color: #dcfce7;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68), 0 0 18px rgba(34, 197, 94, 0.28);
+    }
+    .jump-next-fab:active { transform: scale(0.95); }
+    body.has-rest-bar .jump-next-fab {
+      bottom: calc(var(--nav-height) + 102px + env(safe-area-inset-bottom, 0px));
+    }
+    .jump-next-num {
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.22);
+      color: #7dd3fc;
+      font-size: 0.7rem;
+      font-weight: 900;
+      flex-shrink: 0;
+    }
+    .jump-next-fab.is-finish .jump-next-num {
+      background: rgba(34, 197, 94, 0.25);
+      color: #86efac;
+    }
+    .jump-next-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
     .rest-bar.finished {
       border-color: rgba(34, 197, 94, 0.65);
       background: rgba(8, 28, 18, 0.95);
@@ -3479,7 +3544,7 @@
 
         <div id="trainExercisesList"></div>
 
-        <div id="workoutFinishCard" class="card" style="margin-top: 14px;">
+        <div id="workoutFinishCard" class="card" style="margin-top: 14px; margin-bottom: 58px;">
           <div class="form-group">
             <label for="sessionNotesInput" class="form-label">Note di seduta</label>
             <textarea id="sessionNotesInput" class="textarea-field" placeholder="Es. Energia alta, spalla destra ok, prossimo giro provo 90 kg alla Lat Machine..."></textarea>
@@ -3817,6 +3882,13 @@
       </section>
     </main>
   </div>
+
+  <!-- ==================== PULSANTE FLOTTANTE PROSSIMO ESERCIZIO ==================== -->
+  <button id="btnJumpNextExercise" class="jump-next-fab" type="button" aria-label="Vai al prossimo esercizio da eseguire">
+    <span id="jumpNextNum" class="jump-next-num">01</span>
+    <span id="jumpNextText" class="jump-next-text">Prossimo esercizio</span>
+    <span aria-hidden="true">↕</span>
+  </button>
 
   <!-- ==================== TIMER DI RECUPERO FLOTTANTE ==================== -->
   <div id="restTimerBar" class="rest-bar" role="status" aria-live="polite">

@@ -228,7 +228,7 @@
     const belowMinCount = repsList.filter(r => r < range.min).length;
     const hitTopOnAll = n > 0 && hitTopCount === n;
     const hitTopOnMajority = n > 0 && hitTopCount >= Math.ceil(n / 2);
-    const belowMinOnMajority = n > 0 && belowMinCount >= Math.ceil(n / 2);
+    const belowMinOnMajority = n > 0 && (belowMinCount > n / 2 || (belowMinCount >= Math.ceil(n / 2) && avgReps < range.min));
 
     // RIR: solo modificatore secondario (NESSUN bonus sull'1RM!)
     const useRir = prefs.useRirInAdvice !== false;
@@ -251,11 +251,13 @@
       const tw = wArr.length ? Math.max(...wArr) : 0;
       const totR = rArr.reduce((a, b) => a + b, 0);
       const bOrm = ws.length ? Math.max(...ws.map(s => S.calcEpley1RM(s.weight, s.reps))) : 0;
+      const avgEntryR = ws.length ? totR / ws.length : 0;
       const rirs = useRir ? ws.map(s => parseRirNumeric(s.rir)).filter(v => v !== null) : [];
       const aRir = rirs.length ? rirs.reduce((a, b) => a + b, 0) / rirs.length : null;
       const topAll = ws.length > 0 && rArr.every(r => r >= range.max);
       const cleanAll = ws.length >= plannedSets && rArr.every(r => r >= range.min);
-      const belowMaj = ws.length > 0 && rArr.filter(r => r < range.min).length >= Math.ceil(ws.length / 2);
+      const bCount = rArr.filter(r => r < range.min).length;
+      const belowMaj = ws.length > 0 && (bCount > ws.length / 2 || (bCount >= Math.ceil(ws.length / 2) && avgEntryR < range.min));
       const dropPct = (ws.length >= 2 && wArr[0] > 0 && Math.abs(wArr[0] - wArr[ws.length - 1]) / wArr[0] <= 0.03 && rArr[0] > 0)
         ? Math.max(0, Math.round(((rArr[0] - rArr[ws.length - 1]) / rArr[0]) * 100))
         : 0;
@@ -285,8 +287,10 @@
       }
     }
 
+    const isPartialLive = Boolean(ctx.isLiveEstimate) && n > 0 && n < plannedSets;
+
     let consecutiveBelowMin = 0;
-    for (let i = 0; i < histSummaries.length; i++) {
+    for (let i = isPartialLive ? 1 : 0; i < histSummaries.length; i++) {
       if (histSummaries[i].belowMaj) consecutiveBelowMin++;
       else break;
     }
@@ -299,7 +303,7 @@
     }
 
     let stagnationSessions = 0;
-    if (histSummaries.length >= 3 && topWeight > 0) {
+    if (histSummaries.length >= 3 && topWeight > 0 && !isPartialLive) {
       const refW = histSummaries[0].topWeight;
       let sameWeightRun = 1;
       for (let i = 1; i < Math.min(4, histSummaries.length); i++) {
@@ -417,6 +421,7 @@
    * Valuta necessità di scarico (deload) su base multi-seduta e volume settimanale.
    */
   function evaluateDeload(facts) {
+    if (facts.isLiveEstimate && facts.incompleteVolume) return null;
     const hs = facts.histSummaries;
     if (hs.length < 2 || facts.topWeight <= 0) return null;
 
@@ -622,8 +627,10 @@
     });
     reasoning.push({
       icon: "📊",
-      label: `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
-      detail: `Carico top ${formatDec(facts.topWeight)} kg · Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps})${facts.repDropOffPct > 0 ? " · Calo S1→ultima: " + facts.repDropOffPct + "%" : ""}${facts.hasRir ? " · RIR medio " + formatDec(facts.avgRir) : ""}.`
+      label: facts.isLiveEstimate
+        ? `Seduta in corso (${facts.n}/${facts.plannedSets} serie)`
+        : `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
+      detail: `Carico ${facts.isLiveEstimate ? "attuale" : "top"} ${formatDec(facts.topWeight)} kg · Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps})${facts.repDropOffPct > 0 ? " · Calo S1→ultima: " + facts.repDropOffPct + "%" : ""}${facts.hasRir ? " · RIR medio " + formatDec(facts.avgRir) : ""}.`
     });
     if (facts.histSummaries.length >= 2) {
       reasoning.push({
@@ -804,8 +811,10 @@
           }]
         };
       } else {
-        const consAll = facts.hitTopOnAll ? shouldConsolidateBeforeJump(facts) : { consolidate: false, why: "" };
-        if (facts.hitTopOnAll && consAll.consolidate) {
+        const consAll = (!facts.isLiveEstimate || !facts.incompleteVolume) && facts.hitTopOnAll
+          ? shouldConsolidateBeforeJump(facts)
+          : { consolidate: false, why: "" };
+        if ((!facts.isLiveEstimate || !facts.incompleteVolume) && facts.hitTopOnAll && consAll.consolidate) {
           const bridgeSets = buildDdpBridgeSets(facts, incWeight);
           reasoning.push({ icon: "🛡️", label: "Consolidamento Bilanciato", detail: consAll.why });
           result = {
@@ -831,6 +840,7 @@
             ]
           };
         } else {
+          const isPartialLive = facts.isLiveEstimate && facts.incompleteVolume;
           const isAscendingRamp = facts.setPattern === "ascending";
           const topThreshold = facts.topWeight * 0.96;
           const perSetPlan = [];
@@ -838,10 +848,23 @@
           let workingSetCount = 0;
 
           for (let i = 0; i < facts.plannedSets; i++) {
+            const isDoneSet = !isPartialLive || i < facts.n;
             const prev = facts.validSets[i] || facts.validSets[facts.validSets.length - 1];
             const prevRir = facts.useRir ? parseRirNumeric(prev.rir) : null;
             const isLighterRampSet = prev.weight < topThreshold;
-            const setReady = prev.reps >= facts.range.max && !(prevRir === 0 && facts.stepJumpPct > 10);
+            const setReady = isDoneSet && prev.reps >= facts.range.max && !(prevRir === 0 && facts.stepJumpPct > 10);
+
+            if (!isDoneSet) {
+              // Serie non ancora svolta nella stima parziale: mantieni il peso attuale senza anticipare aumenti
+              const remReps = isAscendingRamp
+                ? facts.range.min
+                : Math.min(facts.range.max, Math.max(facts.range.min, prev.reps));
+              perSetPlan.push({
+                weight: isAscendingRamp ? facts.topWeight : prev.weight,
+                reps: remReps
+              });
+              continue;
+            }
 
             if (isAscendingRamp && isLighterRampSet) {
               // Serie di avvicinamento/piramidale crescente: non scavalca mai il carico top
@@ -965,19 +988,34 @@
     // METODO 3: REP-GOAL (Ripetizioni Totali — ottimo per isolamenti/Core)
     // ------------------------------------------------------------------
     if (!result && facts.methodId === "rep_goal") {
+      const isPartialLive = facts.isLiveEstimate && facts.incompleteVolume;
       const repGoal = facts.plannedSets * facts.range.max;
       const minGoal = facts.plannedSets * facts.range.min;
+      const activeSets = isPartialLive ? facts.n : facts.plannedSets;
+      const minPace = activeSets * facts.range.min;
+      const goalPace = activeSets * facts.range.max;
+      const remainingSets = Math.max(1, facts.plannedSets - facts.n);
+      const missingToGoal = Math.max(0, repGoal - facts.totalReps);
+      const missingToMin = Math.max(0, minGoal - facts.totalReps);
+
       reasoning.push({
         icon: "🔢",
         label: `Obiettivo Rep-Goal: ${facts.totalReps} / ${repGoal} rip.`,
-        detail: `Minimo accettabile ${minGoal} rip. su ${facts.plannedSets} serie (range ${facts.range.min}–${facts.range.max}).`
+        detail: isPartialLive
+          ? `Passo su ${activeSets} serie svolte: ${minPace}–${goalPace} rip. · Totale seduta atteso ${minGoal}–${repGoal} rip. su ${facts.plannedSets} serie.`
+          : `Minimo accettabile ${minGoal} rip. su ${facts.plannedSets} serie (range ${facts.range.min}–${facts.range.max}).`
       });
 
-      if (facts.totalReps < minGoal - 2 && (facts.consecutiveBelowMin >= 2 || facts.totalReps < minGoal - facts.plannedSets)) {
+      const belowPacePartial = isPartialLive && facts.totalReps < minPace - Math.max(1, activeSets);
+      const belowFullSession = !isPartialLive && facts.totalReps < minGoal - 2 && (facts.consecutiveBelowMin >= 2 || facts.totalReps < minGoal - facts.plannedSets);
+
+      if (belowPacePartial || belowFullSession) {
         result = {
           action: "decrease",
           title: `📉 Riduci a ${formatDec(decWeight)} kg (−${formatDec(facts.adviceStep)} kg)`,
-          reason: `Totale ${facts.totalReps} rip. sotto il minimo (${minGoal}): alleggerisci per accumulare volume pulito.`,
+          reason: isPartialLive
+            ? `Totale parziale ${facts.totalReps} rip. su ${activeSets} serie sotto il passo minimo (${minPace}): alleggerisci per chiudere le serie rimaste nel range.`
+            : `Totale ${facts.totalReps} rip. sotto il minimo (${minGoal}): alleggerisci per accumulare volume pulito.`,
           suggestedWeight: decWeight,
           suggestedReps: facts.range.min,
           suggestedSets: null,
@@ -989,7 +1027,9 @@
           }]
         };
       } else if (facts.totalReps >= repGoal) {
-        const cons = shouldConsolidateBeforeJump(Object.assign({}, facts, { hitTopOnAll: true }));
+        const cons = isPartialLive
+          ? { consolidate: false, why: "" }
+          : shouldConsolidateBeforeJump(Object.assign({}, facts, { hitTopOnAll: true }));
         if (cons.consolidate) {
           const bridgeSets = buildDdpBridgeSets(facts, incWeight);
           result = {
@@ -1017,8 +1057,12 @@
         } else {
           result = {
             action: "increase",
-            title: `📈 Aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
-            reason: `Rep-Goal centrato (${facts.totalReps}/${repGoal} rip. totali): sali di +${formatDec(facts.adviceStep)} kg ripartendo da ${facts.range.min} rip.`,
+            title: isPartialLive
+              ? `📈 Rep-Goal (${repGoal}) già raggiunto in ${activeSets}/${facts.plannedSets} serie!`
+              : `📈 Aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
+            reason: isPartialLive
+              ? `Hai già totalizzato ${facts.totalReps}/${repGoal} rip.: dalla prossima seduta (o sulla serie rimasta) puoi salire a ${formatDec(incWeight)} kg × ${facts.range.min}.`
+              : `Rep-Goal centrato (${facts.totalReps}/${repGoal} rip. totali): sali di +${formatDec(facts.adviceStep)} kg ripartendo da ${facts.range.min} rip.`,
             suggestedWeight: incWeight,
             suggestedReps: facts.range.min,
             suggestedSets: null,
@@ -1030,6 +1074,26 @@
             }]
           };
         }
+      } else if (isPartialLive) {
+        const minPerRem = Math.ceil(missingToMin / remainingSets);
+        const goalPerRem = Math.ceil(missingToGoal / remainingSets);
+        const nextR = Math.min(facts.range.max, Math.max(facts.range.min, goalPerRem));
+        result = {
+          action: "maintain",
+          title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg (${facts.totalReps}/${repGoal} rip. · ${activeSets}/${facts.plannedSets} serie)`,
+          reason: missingToMin > 0
+            ? `Media ${formatDec(facts.avgReps)} rip./serie: ${remainingSets === 1 ? "sulla serie rimasta" : `sulle ${remainingSets} serie rimaste`} punta ad almeno ${minPerRem} rip. (minimo ${minGoal}) o ${goalPerRem} verso il Rep-Goal (${repGoal}).`
+            : `Minimo (${minGoal} rip.) già superato! Mancano ${missingToGoal} rip. ${remainingSets === 1 ? "sull'ultima serie" : `sulle ${remainingSets} serie rimaste`} per chiudere il Rep-Goal (${repGoal}).`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: nextR,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Imposta ${formatDec(facts.topWeight)} kg × ${nextR}`,
+            payload: { weight: facts.topWeight, reps: nextR }
+          }]
+        };
       } else {
         const missing = repGoal - facts.totalReps;
         const nextR = Math.min(facts.range.max, Math.max(facts.range.min, Math.ceil((facts.totalReps + Math.min(3, missing)) / facts.plannedSets)));
@@ -1204,7 +1268,7 @@
             }]
           };
         }
-      } else if (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2 || (facts.isEasyRir && facts.avgReps >= facts.range.min && !facts.isForza)) {
+      } else if (!(facts.isLiveEstimate && facts.incompleteVolume) && (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2 || (facts.isEasyRir && facts.avgReps >= facts.range.min && !facts.isForza))) {
         const cons = shouldConsolidateBeforeJump(facts);
         reasoning.push({
           icon: cons.consolidate ? "🛡️" : "✅",
@@ -1254,6 +1318,22 @@
             }]
           };
         }
+      } else if (facts.isLiveEstimate && facts.incompleteVolume && (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2)) {
+        const remSets = Math.max(1, facts.plannedSets - facts.n);
+        result = {
+          action: "maintain",
+          title: `🎯 Mantieni ${formatDec(facts.topWeight)} kg (${facts.n}/${facts.plannedSets} serie)`,
+          reason: `Ottimo avvio (${facts.range.max}+ rip.): completa anche ${remSets === 1 ? "l'ultima serie" : `le ${remSets} serie rimaste`} a ${formatDec(facts.topWeight)} kg prima di salire di carico.`,
+          suggestedWeight: facts.topWeight,
+          suggestedReps: facts.range.max,
+          suggestedSets: null,
+          actions: [{
+            type: "apply_uniform",
+            primary: true,
+            label: `Imposta ${formatDec(facts.topWeight)} kg × ${facts.range.max}`,
+            payload: { weight: facts.topWeight, reps: facts.range.max }
+          }]
+        };
       } else {
         const nextR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps) + 1));
         result = {

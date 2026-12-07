@@ -47,6 +47,7 @@ public final class RestTimerNotificationHelper {
     public static final String ACTION_MINUS_15 = "com.gymtracker.abc.REST_MINUS_15";
     public static final String ACTION_PLUS_15 = "com.gymtracker.abc.REST_PLUS_15";
     public static final String ACTION_STOP = "com.gymtracker.abc.REST_STOP";
+    public static final String ACTION_STOP_OPEN = "com.gymtracker.abc.REST_STOP_AND_OPEN";
     public static final String ACTION_STOP_ALARM = "com.gymtracker.abc.REST_STOP_ALARM";
     public static final String ACTION_TIMER_EXPIRED = "com.gymtracker.abc.REST_EXPIRED";
     public static final String ACTION_HIDE_SESSION = "com.gymtracker.abc.SESSION_HIDE";
@@ -126,9 +127,9 @@ public final class RestTimerNotificationHelper {
             .setWhen(endTimeMs)
             .setShowWhen(true)
             .setContentIntent(buildOpenAppIntent(ctx))
-            .addAction(0, "-15s", buildActionIntent(ctx, ACTION_MINUS_15, 92011))
-            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012))
-            .addAction(0, "Ferma", buildOpenAppActionIntent(ctx, ACTION_STOP, 92013));
+            .addAction(0, "Ferma e apri", buildOpenAppActionIntent(ctx, ACTION_STOP_OPEN, 92013))
+            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP, 92017))
+            .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012));
     }
 
     private static NotificationCompat.Builder createSessionBuilder(
@@ -413,7 +414,7 @@ public final class RestTimerNotificationHelper {
 
     public static PendingIntent buildOpenAppIntent(Context ctx) {
         Intent openIntent = new Intent(ctx, MainActivity.class);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(
             ctx,
             92000,
@@ -425,7 +426,7 @@ public final class RestTimerNotificationHelper {
     private static PendingIntent buildOpenAppActionIntent(Context ctx, String action, int requestCode) {
         Intent openIntent = new Intent(ctx, MainActivity.class);
         openIntent.setAction(action);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(
             ctx,
             requestCode,

@@ -8,7 +8,7 @@
   const T = global.GymTimers;
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
-  const APP_BUILD = "2026-12-05.2";
+  const APP_BUILD = "2026-12-07.3";
 
   let state = null;
   let currentTab = "train";
@@ -1061,6 +1061,7 @@
     if (!snap.active) {
       clearRestAutoCloseTimer();
       bar.classList.remove("visible", "finished", "alarming");
+      if (document.body && document.body.classList && typeof document.body.classList.toggle === "function") document.body.classList.toggle("has-rest-bar", false);
       return;
     }
 
@@ -1105,6 +1106,7 @@
     bar.classList.add("visible");
     bar.classList.toggle("finished", snap.finished);
     bar.classList.toggle("alarming", snap.isAlarming);
+    if (document.body && document.body.classList && typeof document.body.classList.toggle === "function") document.body.classList.toggle("has-rest-bar", true);
 
     // Dopo la fine del recupero la barra resta visibile 3 secondi (come il toast), poi sparisce.
     // Durante l'allarme non si chiude; se l'utente aggiunge tempo (+15s/+30s) il timer viene annullato.
@@ -1178,6 +1180,118 @@
       pctEl.textContent = `${m.pct}%`;
       pctEl.classList.toggle("done", m.pct >= 100);
     }
+    updateJumpNextFab();
+  }
+
+  function findNextPendingTrainTarget(routine, draft) {
+    if (!routine || !Array.isArray(routine.exercises) || !routine.exercises.length) {
+      return null;
+    }
+    const grouped = groupRoutineExercises(routine.exercises);
+    for (const grp of grouped) {
+      if (grp.type === "single") {
+        const rawEx = grp.item;
+        const ex = getEffectiveExercise(rawEx, draft);
+        const setsData = (draft && draft.exercises && draft.exercises[rawEx.id]) || [];
+        const isLocked = isExerciseLocked(draft, rawEx.id);
+        const isSkipped = isExerciseSkipped(draft, rawEx.id);
+        const allDone = setsData.length > 0 && setsData.every(s => s.done);
+        if (!isSkipped && !isLocked && !allDone) {
+          const doneCount = setsData.filter(s => s.done && !s.warmup).length;
+          return {
+            type: "single",
+            selector: `[data-card-ex-id="${rawEx.id}"]`,
+            collapseKey: rawEx.id,
+            numLabel: String(grp.index + 1).padStart(2, "0"),
+            title: ex.name,
+            inProgress: doneCount > 0
+          };
+        }
+      } else {
+        const [rawEx1, rawEx2] = grp.items;
+        const ex1 = getEffectiveExercise(rawEx1, draft);
+        const ex2 = getEffectiveExercise(rawEx2, draft);
+        const setsA = (draft && draft.exercises && draft.exercises[rawEx1.id]) || [];
+        const setsB = (draft && draft.exercises && draft.exercises[rawEx2.id]) || [];
+        const isSsLocked = isExerciseLocked(draft, rawEx1.id) && isExerciseLocked(draft, rawEx2.id);
+        const isSsSkipped = isExerciseSkipped(draft, rawEx1.id) && isExerciseSkipped(draft, rawEx2.id);
+        const allSsDone = setsA.length > 0 && setsB.length > 0 && setsA.every(s => s.done) && setsB.every(s => s.done);
+        if (!isSsSkipped && !isSsLocked && !allSsDone) {
+          const anyDone = setsA.some(s => s.done) || setsB.some(s => s.done);
+          return {
+            type: "superset",
+            selector: `[data-card-ss-id="${grp.groupId}"]`,
+            collapseKey: grp.groupId,
+            numLabel: `SS ${grp.indices[0] + 1}+${grp.indices[1] + 1}`,
+            title: `${ex1.name} + ${ex2.name}`,
+            inProgress: anyDone
+          };
+        }
+      }
+    }
+    return {
+      type: "finish",
+      selector: "#workoutFinishCard",
+      collapseKey: null,
+      numLabel: "✓",
+      title: "Salva seduta",
+      inProgress: false
+    };
+  }
+
+  function updateJumpNextFab() {
+    const fab = document.getElementById("btnJumpNextExercise");
+    if (!fab) return;
+    if (currentTab !== "train" || !state || !state.routines || !state.routines.length) {
+      fab.classList.remove("visible", "is-finish");
+      return;
+    }
+    const routine = state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
+    if (!routine || !routine.exercises || !routine.exercises.length) {
+      fab.classList.remove("visible", "is-finish");
+      return;
+    }
+    const draft = getOrCreateDraft(routine);
+    const target = findNextPendingTrainTarget(routine, draft);
+    if (!target) {
+      fab.classList.remove("visible", "is-finish");
+      return;
+    }
+    const numEl = document.getElementById("jumpNextNum");
+    const txtEl = document.getElementById("jumpNextText");
+    if (numEl) numEl.textContent = target.numLabel;
+    if (txtEl) {
+      txtEl.textContent = target.type === "finish"
+        ? "Salva seduta"
+        : (target.inProgress ? `Riprendi · ${target.title}` : `Prossimo · ${target.title}`);
+    }
+    fab.classList.toggle("is-finish", target.type === "finish");
+    fab.classList.add("visible");
+  }
+
+  function jumpToNextPendingExercise() {
+    if (!state || !state.routines || !state.routines.length) return;
+    const routine = state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
+    if (!routine) return;
+    const draft = getOrCreateDraft(routine);
+    const target = findNextPendingTrainTarget(routine, draft);
+    if (!target) return;
+
+    if (target.collapseKey && collapsedExerciseIds.has(target.collapseKey)) {
+      collapsedExerciseIds.delete(target.collapseKey);
+      renderTrainView();
+    }
+
+    const el = document.querySelector(target.selector);
+    if (!el) return;
+    hapticTap(10);
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    el.classList.remove("card-jump-highlight");
+    void el.offsetWidth;
+    el.classList.add("card-jump-highlight");
+    setTimeout(() => el.classList.remove("card-jump-highlight"), 1450);
   }
 
   function parseRepsRange(repsTarget, focus) {
@@ -2418,6 +2532,7 @@
     if (!routine.exercises.length) {
       listEl.innerHTML = `<div class="card empty-state">Nessun esercizio in questa scheda. Aggiungili da <strong>Gestisci</strong>.</div>`;
       updateTimersUI();
+      updateJumpNextFab();
       return;
     }
 
@@ -2677,7 +2792,7 @@
       }
 
       return `
-        <article class="card card-superset ${allSsDone ? "card-completed" : ""} ${isSsLocked ? "card-locked" : ""} ${isSsSkipped ? "card-skipped" : ""}">
+        <article class="card card-superset ${allSsDone ? "card-completed" : ""} ${isSsLocked ? "card-locked" : ""} ${isSsSkipped ? "card-skipped" : ""}" data-card-ss-id="${esc(grp.groupId)}">
           <div class="ex-header">
             <div class="ex-header-main">
               <div class="ex-badges" style="margin-bottom:8px;">
@@ -3252,7 +3367,12 @@
       });
     });
 
+    renderTrainViewEnd();
+  }
+
+  function renderTrainViewEnd() {
     updateTimersUI();
+    updateJumpNextFab();
   }
 
   function handleResetDraft() {
@@ -7425,6 +7545,7 @@
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
     renderCurrentTab();
+    updateJumpNextFab();
     syncScreenWakeLock();
     global.scrollTo({ top: 0, behavior: "auto" });
   }
@@ -7441,6 +7562,11 @@
     document.querySelectorAll(".nav-btn").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
+
+    const jumpNextBtn = document.getElementById("btnJumpNextExercise");
+    if (jumpNextBtn) {
+      jumpNextBtn.addEventListener("click", jumpToNextPendingExercise);
+    }
 
     document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
     document.getElementById("modalBackdrop").addEventListener("click", e => {
@@ -7937,17 +8063,46 @@
       }
     }
 
+    let isWarmWebReload = false;
+    try {
+      if (global.sessionStorage) {
+        if (global.sessionStorage.getItem("gymtracker_tab_booted_v1") === "1") {
+          isWarmWebReload = true;
+        } else {
+          global.sessionStorage.setItem("gymtracker_tab_booted_v1", "1");
+        }
+      }
+    } catch { /* ignorato */ }
+
+    const hasNativeRest = Boolean(
+      global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.RestTimer &&
+      typeof T.syncFromNativePendingState === "function"
+    );
+
     T.init({
       getState: () => state,
       saveState: () => persist(),
-      onTick: updateTimersUI
+      onTick: updateTimersUI,
+      deferPendingSync: hasNativeRest
     });
 
     bindGlobalEvents();
     initCustomPickers();
     syncRirVisibility();
     renderCorruptionBanner();
-    renderRecoveryBanner();
+    if (hasNativeRest) {
+      T.syncFromNativePendingState({ consumeColdLaunch: true })
+        .then(nativeRes => {
+          if (nativeRes && nativeRes.coldProcessStart === false) {
+            recoveryBannerDismissed = true;
+          }
+          renderRecoveryBanner();
+        })
+        .catch(() => renderRecoveryBanner());
+    } else {
+      if (isWarmWebReload) recoveryBannerDismissed = true;
+      renderRecoveryBanner();
+    }
     renderTrainView();
     syncScreenWakeLock();
     if (T.setAlarmVolume) T.setAlarmVolume(state.prefs.alarmVolume);
@@ -7994,6 +8149,7 @@
     skipExercises,
     unskipExercises,
     getNextRoutineIdInCycle,
-    openPersonalTrainerModal
+    openPersonalTrainerModal,
+    findNextPendingTrainTarget
   };
 })(window);

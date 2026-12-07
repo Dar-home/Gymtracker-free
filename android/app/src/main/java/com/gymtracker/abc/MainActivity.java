@@ -121,7 +121,7 @@ public class MainActivity extends BridgeActivity {
                     triggerCleanRecovery("js_watchdog_timeout");
                 }
             };
-            resumeHandler.postDelayed(timeoutGuard, 1800L);
+            resumeHandler.postDelayed(timeoutGuard, 3500L);
             try {
                 wv.evaluateJavascript(
                     "(function(){try{return Boolean(document.getElementById('view-train') && document.body && document.body.children.length > 0 && window.GymApp);}catch(e){return false;}})()",
@@ -174,7 +174,8 @@ public class MainActivity extends BridgeActivity {
             return;
         }
 
-        if (RestTimerNotificationHelper.ACTION_STOP.equals(action)) {
+        if (RestTimerNotificationHelper.ACTION_STOP.equals(action)
+            || RestTimerNotificationHelper.ACTION_STOP_OPEN.equals(action)) {
             getSharedPreferences(RestTimerNotificationHelper.PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putString(RestTimerNotificationHelper.KEY_LAST_ACTION, "stop")

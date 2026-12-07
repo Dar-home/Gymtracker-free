@@ -64,7 +64,9 @@
         nativePlugin.addListener("restTimerAction", handleNativeRestAction);
       } catch { /* ignorato */ }
     }
-    syncFromNativePendingState();
+    if (!options || !options.deferPendingSync) {
+      syncFromNativePendingState();
+    }
 
     if (!lifecycleBound && typeof global.addEventListener === "function") {
       lifecycleBound = true;
@@ -460,15 +462,19 @@
     }
   }
 
-  async function syncFromNativePendingState() {
+  async function syncFromNativePendingState(opts) {
     const nativePlugin = getNativeRestTimerPlugin();
-    if (!nativePlugin || typeof nativePlugin.getPendingState !== "function") return;
+    if (!nativePlugin || typeof nativePlugin.getPendingState !== "function") return null;
     try {
-      const res = await nativePlugin.getPendingState();
+      const payload = opts && opts.consumeColdLaunch ? { consumeColdLaunch: true } : undefined;
+      const res = await nativePlugin.getPendingState(payload);
       if (res && res.action) {
         handleNativeRestAction(res);
       }
-    } catch { /* ignorato */ }
+      return res || null;
+    } catch {
+      return null;
+    }
   }
 
   async function ensureNativeNotificationReady() {
