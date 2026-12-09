@@ -23,14 +23,12 @@
 
   function parseRepsRange(repsTarget, focus) {
     const nums = String(repsTarget || "").match(/\d+/g);
-    if (nums && nums.length >= 2) {
-      const a = parseInt(nums[0], 10);
-      const b = parseInt(nums[1], 10);
-      return { min: Math.min(a, b), max: Math.max(a, b) };
-    }
-    if (nums && nums.length === 1) {
-      const v = parseInt(nums[0], 10);
-      return { min: v, max: v };
+    if (nums && nums.length >= 1) {
+      // Usa tutti i numeri del target (es. "6/8/10" -> 6-10), non solo i primi due.
+      const vals = nums.slice(0, 6).map(n => parseInt(n, 10)).filter(v => v > 0);
+      if (vals.length) {
+        return { min: Math.min.apply(null, vals), max: Math.max.apply(null, vals) };
+      }
     }
     if (focus === "Forza") return { min: 4, max: 6 };
     if (focus === "Core") return { min: 12, max: 15 };
@@ -596,19 +594,71 @@
     if (!facts.n) return null;
 
     if (facts.topWeight <= 0) {
+      // Corpo libero / esercizi a carico esterno 0: niente dead-end "calibra il carico",
+      // proponi la progressione sulle ripetizioni (o la zavorra, se l'utente la registra).
+      const liveIncomplete = facts.isLiveEstimate && facts.incompleteVolume;
+      const remainingSets = Math.max(0, facts.plannedSets - facts.n);
+      const targetReps = Math.min(
+        facts.range.max + 5,
+        Math.max(facts.range.min, Math.round(facts.avgReps) + (facts.avgReps < facts.range.max ? 1 : 2))
+      );
+      const startReps = Math.max(facts.range.min, Math.min(facts.range.max, Math.round(facts.avgReps)));
+
+      let action = "maintain";
+      let title;
+      let reason;
+      if (liveIncomplete && remainingSets > 0) {
+        action = "maintain";
+        title = `🎯 Completa ${remainingSets === 1 ? "l'ultima serie" : `le ${remainingSets} serie rimaste`} (corpo libero)`;
+        reason = `Senza carico esterno la progressione è sulle ripetizioni: chiudi il volume di oggi puntando ad almeno ${startReps} rip. per serie.`;
+      } else if (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 1) {
+        action = "increase";
+        title = `📈 Corpo libero: punta a ${targetReps} rip.`;
+        reason = `Hai chiuso il tetto del range (${facts.range.max}+ rip.) su tutte le serie senza carico: sali a ${targetReps} rip. per serie, oppure aggiungi zavorra e registra i kg.`;
+      } else if (facts.belowMinOnMajority && facts.consecutiveBelowMin >= 2) {
+        action = "decrease";
+        title = `🎯 Corpo libero: torna a ${startReps} rip. pulite`;
+        reason = `Serie sotto il minimo per più sedute: riduci il target a ${startReps} rip. o usa una variante più facile, poi riparti.`;
+      } else {
+        title = `🎯 Corpo libero: mantieni e aggiungi ripetizioni (target ${startReps + 1} rip.)`;
+        reason = `Media attuale ${formatDec(facts.avgReps)} rip. su ${facts.range.min}–${facts.range.max}: aggiungi +1 rip. pulita per serie prima di alzare il target.`;
+      }
+
+      const suggestedReps = liveIncomplete
+        ? startReps
+        : (action === "increase" ? targetReps : action === "decrease" ? startReps : Math.min(facts.range.max, startReps + 1));
       return {
-        action: "calibrate",
+        action,
         methodId: facts.methodId,
         methodLabel: facts.methodMeta.shortLabel,
+        methodFullLabel: facts.methodMeta.label,
         categoryLabel: facts.categoryLabel,
-        title: "Imposta il carico di riferimento",
-        reason: "Registra almeno una serie allenante con carico in kg per attivare il motore di consigli.",
-        diagnosticTip: "",
+        title,
+        reason,
+        diagnosticTip: "Se usi zavorra, manubri o una macchina, registra i kg: il motore calcolerà anche i salti di carico.",
         suggestedWeight: null,
-        suggestedReps: null,
+        suggestedReps,
         suggestedSets: null,
-        actions: [],
-        reasoning: [{ icon: "ℹ️", label: "Calibrazione", detail: "Nessun carico > 0 kg registrato nell'ultima seduta." }],
+        actions: [{
+          type: "apply_uniform",
+          primary: true,
+          label: `Imposta target ${suggestedReps} rip.`,
+          payload: { reps: suggestedReps }
+        }],
+        reasoning: [
+          {
+            icon: "🎯",
+            label: `Metodo attivo: ${facts.methodMeta.label}`,
+            detail: `Scopo ${facts.categoryLabel} (${facts.plannedSets} × ${facts.range.min}–${facts.range.max} rip.).`
+          },
+          {
+            icon: "📊",
+            label: liveIncomplete
+              ? `Seduta in corso (${facts.n}/${facts.plannedSets} serie)`
+              : `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
+            detail: `Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps}) · Nessun carico esterno registrato.`
+          }
+        ],
         deload: null,
         setProgression: null
       };
@@ -677,10 +727,55 @@
     }
 
     // ------------------------------------------------------------------
+    // GUARDIA SEDUTA IN CORSO (metodi multi-sessione)
+    // Con una stima parziale (serie ancora da fare) Top-Set/Back-Off,
+    // Wave e Myo-Reps non devono proporre un salto di carico a metà
+    // seduta: il carico si cambia nella seduta successiva.
+    // ------------------------------------------------------------------
+    if (
+      !result &&
+      facts.isLiveEstimate &&
+      facts.incompleteVolume &&
+      (facts.methodId === "top_backoff" || facts.methodId === "wave" || facts.methodId === "myo_reps")
+    ) {
+      const remaining = Math.max(1, facts.plannedSets - facts.n);
+      const remainingTxt = remaining === 1 ? "l'ultima serie" : `le ${remaining} serie rimaste`;
+      const isMyo = facts.methodId === "myo_reps";
+      const targetR = isMyo
+        ? Math.min(5, facts.range.max)
+        : Math.min(facts.range.max, Math.max(facts.range.min, facts.maxRepsDone + 1));
+      reasoning.push({
+        icon: "⏳",
+        label: "Seduta in corso",
+        detail: `Metodo ${facts.methodMeta.label}: oggi chiudi il volume a ${formatDec(facts.topWeight)} kg; il salto di carico si decide a fine seduta.`
+      });
+      result = {
+        action: "maintain",
+        title: isMyo
+          ? `🔥 Myo-Reps: completa ${remainingTxt} a ${formatDec(facts.topWeight)} kg`
+          : `🎯 Completa ${remainingTxt} a ${formatDec(facts.topWeight)} kg`,
+        reason: isMyo
+          ? `Attivazione chiusa (${facts.validSets[0].reps} rip.): prosegui con mini-serie da 3–5 rip. e pause di 15–20 s. Il carico per la prossima seduta si calcola a fine allenamento.`
+          : `Non alzare il carico a metà seduta: chiudi ${remainingTxt} a ${formatDec(facts.topWeight)} kg puntando ad almeno ${targetR} rip. Il salto di carico lo decidiamo a fine allenamento.`,
+        suggestedWeight: facts.topWeight,
+        suggestedReps: targetR,
+        suggestedSets: null,
+        actions: isMyo ? [] : [{
+          type: "apply_uniform",
+          primary: true,
+          label: `Applica ${formatDec(facts.topWeight)} kg × ${targetR}`,
+          payload: { weight: facts.topWeight, reps: targetR }
+        }]
+      };
+    }
+
+    // ------------------------------------------------------------------
     // METODO 1: TOP-SET + BACK-OFF (RPT)
     // ------------------------------------------------------------------
     if (!result && facts.methodId === "top_backoff") {
-      const topSet = facts.validSets[0];
+      // Il Top-Set è la serie col carico più alto, non necessariamente la prima
+      // (con piramidali crescenti la Serie 1 è la più leggera).
+      const topSet = facts.validSets.reduce((best, s) => (s.weight > best.weight ? s : best), facts.validSets[0]);
       const topW = topSet.weight;
       const topR = topSet.reps;
       const backOffRangeMin = Math.min(15, facts.range.max + 2);
@@ -900,7 +995,35 @@
           }
 
           const allWorkingUpgraded = workingSetCount > 0 && upgradedIndices.length === workingSetCount;
-          if (!isAscendingRamp && upgradedIndices.length === facts.plannedSets) {
+          if (isPartialLive) {
+            // Stima parziale: non proporre aumenti su serie già svolte. L'obiettivo
+            // immediato è chiudere le serie rimaste; il salto di carico è la proiezione
+            // per la prossima seduta (evita il mismatch col bottone "Applica alle serie rimaste").
+            const remainingCount = Math.max(0, facts.plannedSets - facts.n);
+            const planRem = perSetPlan[facts.n] || perSetPlan[perSetPlan.length - 1]
+              || { weight: facts.topWeight, reps: facts.range.min };
+            const targetR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(planRem.reps)));
+            const closedSetsTxt = upgradedIndices.length > 0
+              ? `${upgradedIndices.length === 1 ? "La Serie " + upgradedIndices[0] + " ha" : "Le Serie " + upgradedIndices.join(", ") + " hanno"} già chiuso ${facts.range.max}+ rip.`
+              : `Media attuale ${formatDec(facts.avgReps)} rip./serie.`;
+            const projectionTxt = upgradedIndices.length > 0
+              ? ` Dalla prossima seduta sali a ${formatDec(incWeight)} kg × ${facts.range.min}.`
+              : "";
+            result = {
+              action: "maintain",
+              title: `🎯 Completa ${remainingCount === 1 ? "l'ultima serie" : `le ${remainingCount} serie rimaste`} a ${formatDec(facts.topWeight)} kg`,
+              reason: `${closedSetsTxt} Punta a ${targetR} rip. a ${formatDec(facts.topWeight)} kg per chiudere il volume di oggi.${projectionTxt}`,
+              suggestedWeight: facts.topWeight,
+              suggestedReps: targetR,
+              suggestedSets: perSetPlan,
+              actions: [{
+                type: "apply_sets",
+                primary: true,
+                label: `Applica il piano alle ${remainingCount} serie rimaste`,
+                payload: { sets: perSetPlan }
+              }]
+            };
+          } else if (!isAscendingRamp && upgradedIndices.length === facts.plannedSets) {
             result = {
               action: "increase",
               title: `📈 Aumenta tutte le serie a ${formatDec(perSetPlan[0].weight)} kg (+${formatDec(facts.adviceStep)} kg)`,
@@ -1354,6 +1477,35 @@
     }
 
     // ------------------------------------------------------------------
+    // SCARICO PRIORITARIO
+    // Se il motore multi-seduta ha rilevato uno scarico, diventa LA
+    // raccomandazione principale: evita consigli contraddittori
+    // ("Riduci a 55 kg" accanto a "Scarico a 50 kg" nello stesso box).
+    // ------------------------------------------------------------------
+    if (deload && result && result.action !== "calibrate" && !result.isDeload) {
+      reasoning.push({
+        icon: "🔋",
+        label: "Scarico consigliato",
+        detail: deload.reason
+      });
+      result = {
+        action: "decrease",
+        isDeload: true,
+        title: `🔋 Scarico: ${formatDec(deload.deloadWeight)} kg (−15%)`,
+        reason: deload.reason,
+        suggestedWeight: deload.deloadWeight,
+        suggestedReps: deload.targetReps,
+        suggestedSets: null,
+        actions: [{
+          type: "apply_deload",
+          primary: true,
+          label: `Applica scarico ${formatDec(deload.deloadWeight)} kg × ${deload.targetReps}`,
+          payload: { weight: deload.deloadWeight, reps: deload.targetReps, reduceSets: Boolean(deload.reduceSets) }
+        }]
+      };
+    }
+
+    // ------------------------------------------------------------------
     // DIAGNOSTICA AGGIUNTIVA + AZIONI 1-CLICK SECONDARIE
     // ------------------------------------------------------------------
     const tips = [];
@@ -1426,6 +1578,7 @@
       suggestedSets: result.suggestedSets || null,
       actions,
       reasoning,
+      isDeload: Boolean(result.isDeload),
       deload,
       setProgression: setProg,
       facts

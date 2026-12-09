@@ -8,7 +8,7 @@
   const T = global.GymTimers;
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
-  const APP_BUILD = "2026-12-07.3";
+  const APP_BUILD = "2026-12-09.2";
 
   let state = null;
   let currentTab = "train";
@@ -853,7 +853,11 @@
         const autoAdvice = (state && state.prefs && state.prefs.autoApplyAdvice && lastInfo)
           ? computeProgressionAdvice(ex, lastInfo)
           : null;
-        const useSuggested = Boolean(autoAdvice && ((autoAdvice.suggestedWeight && autoAdvice.suggestedWeight > 0) || (Array.isArray(autoAdvice.suggestedSets) && autoAdvice.suggestedSets.length > 0)));
+        const useSuggested = Boolean(autoAdvice && (
+          (autoAdvice.suggestedWeight && autoAdvice.suggestedWeight > 0) ||
+          (Array.isArray(autoAdvice.suggestedSets) && autoAdvice.suggestedSets.length > 0) ||
+          (autoAdvice.suggestedWeight == null && autoAdvice.suggestedReps > 0)
+        ));
         for (let i = 0; i < numSets; i++) {
           const prevSet = lastInfo && lastInfo.sets[i]
             ? lastInfo.sets[i]
@@ -2183,7 +2187,7 @@
         `;
       }
       let deloadHtml = "";
-      if (deload) {
+      if (deload && !(advice && advice.isDeload)) {
         const deloadAct = esc(JSON.stringify({
           type: "apply_deload",
           label: "Scarica",
@@ -2207,7 +2211,7 @@
       return `
         <div class="ex-last-row">
           <strong>Ultimo (${formatShortDateIT(lastInfo.dateISO)}):</strong>
-          <span class="ex-last-pill">${formatDec(b.weight)} kg × ${b.reps}</span>
+          <span class="ex-last-pill">${b.weight > 0 ? `${formatDec(b.weight)} kg × ${b.reps}` : `${b.reps} rip.`}</span>
           ${rirTag}
           ${ormTag}
           <button type="button" class="btn-fix-last js-fix-last-ex" data-ex-id="${esc(ex.id)}" title="Correggi peso o ripetizioni della seduta precedente">✏️ Correggi</button>
@@ -2222,6 +2226,37 @@
         <strong>Ultimo:</strong> <span>Prima seduta (base: ${defTxt})</span>
       </div>
     `;
+  }
+
+  function coachActionChangesPendingSets(action, draftSets) {
+    if (!action || !Array.isArray(draftSets)) return true;
+    const working = draftSets.filter(s => !s.warmup);
+    const pending = working.filter(s => !s.done);
+    if (!pending.length) return false;
+    const payload = action.payload || {};
+    if (action.type === "apply_uniform") {
+      const sameW = payload.weight == null || payload.weight === "" ||
+        pending.every(s => Math.abs(S.parseNum(s.weight) - S.parseNum(payload.weight)) < 0.001);
+      const sameR = payload.reps == null || payload.reps === "" ||
+        pending.every(s => Math.round(S.parseNum(s.reps)) === Math.round(S.parseNum(payload.reps)));
+      return !(sameW && sameR);
+    }
+    if (action.type === "apply_sets" && Array.isArray(payload.sets) && payload.sets.length) {
+      let wPos = 0;
+      let changed = false;
+      working.forEach(s => {
+        const spec = payload.sets[wPos] || payload.sets[payload.sets.length - 1];
+        wPos++;
+        if (s.done || !spec) return;
+        const sameW = spec.weight == null || spec.weight === "" ||
+          Math.abs(S.parseNum(s.weight) - S.parseNum(spec.weight)) < 0.001;
+        const sameR = spec.reps == null || spec.reps === "" ||
+          Math.round(S.parseNum(s.reps)) === Math.round(S.parseNum(spec.reps));
+        if (!(sameW && sameR)) changed = true;
+      });
+      return changed;
+    }
+    return true;
   }
 
   function renderLiveExerciseAdviceHtml(ex, draftSets, prefixLabel, isLocked, lockTargets) {
@@ -2249,6 +2284,7 @@
     if (remainingWorking > 0) {
       rawActs.forEach(a => {
         if (a.type === "apply_sets" || a.type === "apply_uniform") {
+          if (!coachActionChangesPendingSets(a, arr)) return;
           liveQuickActs.push(Object.assign({}, a, {
             primary: true,
             label: remainingWorking === 1 ? "Applica alla serie rimasta" : `Applica alle ${remainingWorking} serie rimaste`
