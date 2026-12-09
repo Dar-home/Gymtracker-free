@@ -207,7 +207,8 @@ public final class RestTimerNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(buildOpenAppIntent(ctx))
             .setDeleteIntent(buildActionIntent(ctx, ACTION_STOP_ALARM, 92015))
-            .addAction(0, "Ferma", buildOpenAppActionIntent(ctx, ACTION_STOP_ALARM, 92014))
+            .addAction(0, "Ferma e apri", buildOpenAppActionIntent(ctx, ACTION_STOP_ALARM, 92014))
+            .addAction(0, "Ferma", buildActionIntent(ctx, ACTION_STOP_ALARM, 92018))
             .addAction(0, "+15s", buildActionIntent(ctx, ACTION_PLUS_15, 92012));
         if (isAlarming) {
             b.setShortCriticalText("FINE");
