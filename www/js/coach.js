@@ -255,7 +255,9 @@
       const topAll = ws.length > 0 && rArr.every(r => r >= range.max);
       const cleanAll = ws.length >= plannedSets && rArr.every(r => r >= range.min);
       const bCount = rArr.filter(r => r < range.min).length;
-      const belowMaj = ws.length > 0 && (bCount > ws.length / 2 || (bCount >= Math.ceil(ws.length / 2) && avgEntryR < range.min));
+      // Una seduta salvata con una sola serie non è una "maggioranza sotto
+      // target": non deve contribuire a streak di calo o a un deload.
+      const belowMaj = ws.length >= 2 && (bCount > ws.length / 2 || (bCount >= Math.ceil(ws.length / 2) && avgEntryR < range.min));
       const dropPct = (ws.length >= 2 && wArr[0] > 0 && Math.abs(wArr[0] - wArr[ws.length - 1]) / wArr[0] <= 0.03 && rArr[0] > 0)
         ? Math.max(0, Math.round(((rArr[0] - rArr[ws.length - 1]) / rArr[0]) * 100))
         : 0;
@@ -744,6 +746,18 @@
       const targetR = isMyo
         ? Math.min(5, facts.range.max)
         : Math.min(facts.range.max, Math.max(facts.range.min, facts.maxRepsDone + 1));
+      // Carichi delle serie rimaste già presenti nella bozza: se non sono
+      // uniformi non offriamo un'azione che li appiattirebbe.
+      const guardPending = Array.isArray(ctx.pendingSets) ? ctx.pendingSets : null;
+      const guardWeights = guardPending
+        ? guardPending.map(s => S.parseNum(s && s.weight)).filter(w => w > 0)
+        : [];
+      const guardUniform = guardWeights.length === 0 ||
+        guardWeights.every(w => Math.abs(w - guardWeights[0]) < 0.001);
+      const displayWeight = guardPending
+        ? (guardUniform ? (guardWeights[0] || facts.topWeight) : null)
+        : facts.topWeight;
+      const weightTxt = displayWeight != null ? ` a ${formatDec(displayWeight)} kg` : " (piano attuale)";
       reasoning.push({
         icon: "⏳",
         label: "Seduta in corso",
@@ -752,19 +766,21 @@
       result = {
         action: "maintain",
         title: isMyo
-          ? `🔥 Myo-Reps: completa ${remainingTxt} a ${formatDec(facts.topWeight)} kg`
-          : `🎯 Completa ${remainingTxt} a ${formatDec(facts.topWeight)} kg`,
+          ? `🔥 Myo-Reps: completa ${remainingTxt}${weightTxt}`
+          : `🎯 Completa ${remainingTxt}${weightTxt}`,
         reason: isMyo
           ? `Attivazione chiusa (${facts.validSets[0].reps} rip.): prosegui con mini-serie da 3–5 rip. e pause di 15–20 s. Il carico per la prossima seduta si calcola a fine allenamento.`
-          : `Non alzare il carico a metà seduta: chiudi ${remainingTxt} a ${formatDec(facts.topWeight)} kg puntando ad almeno ${targetR} rip. Il salto di carico lo decidiamo a fine allenamento.`,
-        suggestedWeight: facts.topWeight,
+          : displayWeight != null
+            ? `Non alzare il carico a metà seduta: chiudi ${remainingTxt} a ${formatDec(displayWeight)} kg puntando ad almeno ${targetR} rip. Il salto di carico lo decidiamo a fine allenamento.`
+            : `Non alzare il carico a metà seduta: mantieni i carichi del piano e completa le ripetizioni previste. Il salto di carico lo decidiamo a fine allenamento.`,
+        suggestedWeight: displayWeight != null ? displayWeight : facts.topWeight,
         suggestedReps: targetR,
         suggestedSets: null,
-        actions: isMyo ? [] : [{
+        actions: (isMyo || displayWeight == null) ? [] : [{
           type: "apply_uniform",
           primary: true,
-          label: `Applica ${formatDec(facts.topWeight)} kg × ${targetR}`,
-          payload: { weight: facts.topWeight, reps: targetR }
+          label: `Applica ${formatDec(displayWeight)} kg × ${targetR}`,
+          payload: { weight: displayWeight, reps: targetR }
         }]
       };
     }
@@ -941,6 +957,14 @@
           const perSetPlan = [];
           const upgradedIndices = [];
           let workingSetCount = 0;
+          // Piano attuale delle serie ancora da svolgere (dalla bozza): serve
+          // per non appiattire i piramidali quando si applica il consiglio.
+          const pendingPlan = Array.isArray(ctx.pendingSets) ? ctx.pendingSets : null;
+          const pendingWeights = pendingPlan
+            ? pendingPlan.map(s => S.parseNum(s && s.weight)).filter(w => w > 0)
+            : [];
+          const uniformPending = pendingWeights.length === 0 ||
+            pendingWeights.every(w => Math.abs(w - pendingWeights[0]) < 0.001);
 
           for (let i = 0; i < facts.plannedSets; i++) {
             const isDoneSet = !isPartialLive || i < facts.n;
@@ -950,14 +974,24 @@
             const setReady = isDoneSet && prev.reps >= facts.range.max && !(prevRir === 0 && facts.stepJumpPct > 10);
 
             if (!isDoneSet) {
-              // Serie non ancora svolta nella stima parziale: mantieni il peso attuale senza anticipare aumenti
+              // Serie non ancora svolta nella stima parziale: mantieni il peso attuale senza anticipare aumenti.
               const remReps = isAscendingRamp
                 ? facts.range.min
                 : Math.min(facts.range.max, Math.max(facts.range.min, prev.reps));
-              perSetPlan.push({
-                weight: isAscendingRamp ? facts.topWeight : prev.weight,
-                reps: remReps
-              });
+              const pend = pendingPlan ? pendingPlan[i - facts.n] : null;
+              let planWeight;
+              let planReps = remReps;
+              if (pendingPlan) {
+                const pw = pend ? S.parseNum(pend.weight) : 0;
+                const pr = pend ? Math.round(S.parseNum(pend.reps)) : 0;
+                // null = non toccare il carico già presente nella bozza.
+                planWeight = pw > 0 ? pw : null;
+                // Con carichi non uniformi (piramidale) preserva le ripetizioni del piano.
+                if (!uniformPending && pr > 0) planReps = pr;
+              } else {
+                planWeight = isAscendingRamp ? facts.topWeight : prev.weight;
+              }
+              perSetPlan.push({ weight: planWeight, reps: planReps });
               continue;
             }
 
@@ -1003,17 +1037,27 @@
             const planRem = perSetPlan[facts.n] || perSetPlan[perSetPlan.length - 1]
               || { weight: facts.topWeight, reps: facts.range.min };
             const targetR = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(planRem.reps)));
+            const displayWeight = pendingPlan
+              ? (uniformPending ? (pendingWeights[0] || facts.topWeight) : null)
+              : facts.topWeight;
+            const projBase = pendingWeights.length
+              ? Math.max(facts.topWeight, ...pendingWeights)
+              : facts.topWeight;
+            const projWeight = Math.round((projBase + facts.adviceStep) * 100) / 100;
             const closedSetsTxt = upgradedIndices.length > 0
               ? `${upgradedIndices.length === 1 ? "La Serie " + upgradedIndices[0] + " ha" : "Le Serie " + upgradedIndices.join(", ") + " hanno"} già chiuso ${facts.range.max}+ rip.`
               : `Media attuale ${formatDec(facts.avgReps)} rip./serie.`;
-            const projectionTxt = upgradedIndices.length > 0
-              ? ` Dalla prossima seduta sali a ${formatDec(incWeight)} kg × ${facts.range.min}.`
+            const targetTxt = displayWeight != null
+              ? `Punta a ${targetR} rip. a ${formatDec(displayWeight)} kg`
+              : "Mantieni i carichi del piano e completa le ripetizioni previste";
+            const projectionTxt = upgradedIndices.length > 0 && displayWeight != null
+              ? ` Dalla prossima seduta sali a ${formatDec(projWeight)} kg × ${facts.range.min}.`
               : "";
             result = {
               action: "maintain",
-              title: `🎯 Completa ${remainingCount === 1 ? "l'ultima serie" : `le ${remainingCount} serie rimaste`} a ${formatDec(facts.topWeight)} kg`,
-              reason: `${closedSetsTxt} Punta a ${targetR} rip. a ${formatDec(facts.topWeight)} kg per chiudere il volume di oggi.${projectionTxt}`,
-              suggestedWeight: facts.topWeight,
+              title: `🎯 Completa ${remainingCount === 1 ? "l'ultima serie" : `le ${remainingCount} serie rimaste`}${displayWeight != null ? ` a ${formatDec(displayWeight)} kg` : " (piano attuale)"}`,
+              reason: `${closedSetsTxt} ${targetTxt} per chiudere il volume di oggi.${projectionTxt}`,
+              suggestedWeight: displayWeight != null ? displayWeight : facts.topWeight,
               suggestedReps: targetR,
               suggestedSets: perSetPlan,
               actions: [{
@@ -1429,7 +1473,9 @@
             title: `📈 Aumenta a ${formatDec(incWeight)} kg (+${formatDec(facts.adviceStep)} kg)`,
             reason: facts.consecutiveTopHits >= 2
               ? `Target ${facts.range.max} rip. confermato per ${facts.consecutiveTopHits} sedute (2-for-2): sali a ${formatDec(incWeight)} kg ripartendo da ${facts.range.min} rip.`
-              : `Tutte le serie chiuse al target (${facts.range.max}+ rip.): pronto a salire a ${formatDec(incWeight)} kg × ${facts.range.min}.`,
+              : (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2)
+                ? `Tutte le serie chiuse al target (${facts.range.max}+ rip.): pronto a salire a ${formatDec(incWeight)} kg × ${facts.range.min}.`
+                : `Margine ampio (RIR ${formatDec(facts.avgRir)} con ${formatDec(facts.avgReps)} rip. su range ${facts.range.min}–${facts.range.max}): sali a ${formatDec(incWeight)} kg ripartendo da ${facts.range.min} rip.`,
             suggestedWeight: incWeight,
             suggestedReps: facts.range.min,
             suggestedSets: null,

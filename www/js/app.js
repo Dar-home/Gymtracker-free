@@ -8,7 +8,7 @@
   const T = global.GymTimers;
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
-  const APP_BUILD = "2026-12-09.2";
+  const APP_BUILD = "2026-12-09.3";
 
   let state = null;
   let currentTab = "train";
@@ -1341,6 +1341,7 @@
         ex,
         lastInfo,
         recentHistory,
+        pendingSets: Array.isArray(o.pendingSets) ? o.pendingSets : null,
         plannedSets: o.plannedSets || ex.sets,
         sessionMuscleSets: o.sessionMuscleSets || (parseInt(ex.sets, 10) || 3),
         weeklyMuscleInfo,
@@ -2264,7 +2265,10 @@
     const workingTotal = arr.filter(s => !s.warmup).length;
     const doneSets = arr.filter(s => s.done && !s.warmup);
     if (!doneSets.length) return "";
-    const advice = computeProgressionAdvice(ex, { sets: doneSets }, { isLiveEstimate: true, plannedSets: workingTotal });
+    const pendingSets = arr
+      .filter(s => !s.warmup && !s.done)
+      .map(s => ({ weight: S.parseNum(s.weight), reps: Math.round(S.parseNum(s.reps)) }));
+    const advice = computeProgressionAdvice(ex, { sets: doneSets }, { isLiveEstimate: true, plannedSets: workingTotal, pendingSets });
     if (!advice) return "";
     const allDone = workingTotal > 0 && doneSets.length >= workingTotal;
     const prefix = prefixLabel ? `${esc(prefixLabel)} · ` : "";
