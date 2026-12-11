@@ -8,7 +8,7 @@
   const T = global.GymTimers;
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
-  const APP_BUILD = "2026-12-09.3";
+  const APP_BUILD = "2026-12-11.1";
 
   let state = null;
   let currentTab = "train";
@@ -2121,6 +2121,11 @@
     });
   }
 
+  function getExplanationLevel() {
+    const raw = state && state.prefs ? state.prefs.explanationLevel : "intermediate";
+    return raw === "simple" || raw === "advanced" ? raw : "intermediate";
+  }
+
   function renderCoachActionsHtml(exId, actions, reasoning, isLocked) {
     const acts = Array.isArray(actions) ? actions : [];
     const trace = Array.isArray(reasoning) ? reasoning : [];
@@ -2139,12 +2144,19 @@
         </button>
       `;
     }).join("");
+    const level = getExplanationLevel();
+    const stepText = step => {
+      if (!step) return "";
+      if (level === "simple") return step.simple || step.detail || "";
+      if (level === "advanced") return step.advanced || step.detail || "";
+      return step.detail || "";
+    };
     const traceToggleHtml = trace.length
       ? `<button type="button" class="ex-reasoning-toggle js-toggle-reasoning" aria-expanded="false"><span>🧠 Spiegazione</span><span class="ex-reasoning-chevron">▾</span></button>`
       : "";
     const tracePanelHtml = trace.length
-      ? `<div class="ex-reasoning-panel">
-          ${trace.map(step => `<div class="ex-reasoning-item">${esc(step.icon || "•")} <strong>${esc(step.label)}:</strong> ${esc(step.detail)}</div>`).join("")}
+      ? `<div class="ex-reasoning-panel" data-level="${esc(level)}">
+          ${trace.map(step => `<div class="ex-reasoning-item">${esc(step.icon || "•")} <strong>${esc(step.label)}:</strong> ${esc(stepText(step))}</div>`).join("")}
         </div>`
       : "";
     return `
@@ -2156,6 +2168,72 @@
     `;
   }
 
+  function renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts) {
+    const advice = computeProgressionAdvice(ex, lastInfo, ctxOpts);
+    const deload = advice ? advice.deload : detectDeloadNeed(ex);
+    let adviceHtml = "";
+    if (advice) {
+      const methodPill = advice.methodLabel
+        ? `<button type="button" class="ex-advice-method-pill js-open-methods-guide" title="Apri Guida Metodi di Allenamento">📘 ${esc(advice.methodLabel)}</button>`
+        : "";
+      adviceHtml = `
+        <div class="ex-advice-box advice-${esc(advice.action)}">
+          <div class="ex-advice-top">
+            <div class="ex-advice-main">
+              <div class="ex-advice-head">
+                <span class="ex-advice-cat">${esc(advice.categoryLabel)}</span>
+                ${methodPill}
+                <span>${esc(advice.title)}</span>
+              </div>
+              <div class="ex-advice-reason">${esc(advice.reason)}</div>
+              ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
+            </div>
+          </div>
+          ${renderCoachActionsHtml(ex.id, advice.actions, advice.reasoning, isLocked)}
+        </div>
+      `;
+    }
+    let deloadHtml = "";
+    if (deload && !(advice && advice.isDeload)) {
+      const deloadAct = esc(JSON.stringify({
+        type: "apply_deload",
+        label: "Scarica",
+        payload: { weight: deload.deloadWeight, reps: deload.targetReps, reduceSets: Boolean(deload.reduceSets) }
+      }));
+      deloadHtml = `
+        <div class="ex-deload-box">
+          <div class="ex-advice-main">
+            <div class="ex-advice-head">🔋 Consiglio Scarico (Deload) → ${formatDec(deload.deloadWeight)} kg</div>
+            <div class="ex-advice-reason">${esc(deload.reason)}</div>
+          </div>
+          <button type="button" class="btn-apply-advice js-coach-action"
+            data-ex-id="${esc(ex.id)}"
+            data-action="${deloadAct}"
+            ${isLocked ? "disabled" : ""}>
+            Scarica
+          </button>
+        </div>
+      `;
+    }
+    return adviceHtml + deloadHtml;
+  }
+
+  /**
+   * Unico spazio consigli della card: prima della prima serie mostra il setup
+   * basato sull'ultima seduta, poi passa alla stima parziale live fino al
+   * completamento. Evita due box sovrapposti o contraddittori.
+   */
+  function renderAdviceAreaHtml(ex, draftSets, prefixLabel, isLocked, lockTargets, ctxOpts) {
+    const arr = Array.isArray(draftSets) ? draftSets : [];
+    const done = arr.filter(s => s.done && !s.warmup);
+    if (done.length) {
+      return renderLiveExerciseAdviceHtml(ex, arr, prefixLabel, isLocked, lockTargets);
+    }
+    const lastInfo = getLastExerciseSummary(ex);
+    if (!lastInfo || !lastInfo.bestSet) return "";
+    return renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts);
+  }
+
   function renderLastSummaryHtml(ex, isLocked, ctxOpts) {
     const lastInfo = getLastExerciseSummary(ex);
     if (lastInfo && lastInfo.bestSet) {
@@ -2163,52 +2241,6 @@
       const showRirPill = state && state.prefs && state.prefs.useRirInAdvice !== false;
       const rirTag = (showRirPill && b.rir && b.rir !== "-") ? `<span class="ex-last-pill">RIR ${esc(b.rir)}</span>` : "";
       const ormTag = b.orm > 0 ? `<span class="ex-last-pill" style="color:#fbbf24;">1RM ${formatDec(b.orm)} kg</span>` : "";
-      const advice = computeProgressionAdvice(ex, lastInfo, ctxOpts);
-      const deload = advice ? advice.deload : detectDeloadNeed(ex);
-      let adviceHtml = "";
-      if (advice) {
-        const methodPill = advice.methodLabel
-          ? `<button type="button" class="ex-advice-method-pill js-open-methods-guide" title="Apri Guida Metodi di Allenamento">📘 ${esc(advice.methodLabel)}</button>`
-          : "";
-        adviceHtml = `
-          <div class="ex-advice-box advice-${esc(advice.action)}">
-            <div class="ex-advice-top">
-              <div class="ex-advice-main">
-                <div class="ex-advice-head">
-                  <span class="ex-advice-cat">${esc(advice.categoryLabel)}</span>
-                  ${methodPill}
-                  <span>${esc(advice.title)}</span>
-                </div>
-                <div class="ex-advice-reason">${esc(advice.reason)}</div>
-                ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
-              </div>
-            </div>
-            ${renderCoachActionsHtml(ex.id, advice.actions, advice.reasoning, isLocked)}
-          </div>
-        `;
-      }
-      let deloadHtml = "";
-      if (deload && !(advice && advice.isDeload)) {
-        const deloadAct = esc(JSON.stringify({
-          type: "apply_deload",
-          label: "Scarica",
-          payload: { weight: deload.deloadWeight, reps: deload.targetReps, reduceSets: Boolean(deload.reduceSets) }
-        }));
-        deloadHtml = `
-          <div class="ex-deload-box">
-            <div class="ex-advice-main">
-              <div class="ex-advice-head">🔋 Consiglio Scarico (Deload) → ${formatDec(deload.deloadWeight)} kg</div>
-              <div class="ex-advice-reason">${esc(deload.reason)}</div>
-            </div>
-            <button type="button" class="btn-apply-advice js-coach-action"
-              data-ex-id="${esc(ex.id)}"
-              data-action="${deloadAct}"
-              ${isLocked ? "disabled" : ""}>
-              Scarica
-            </button>
-          </div>
-        `;
-      }
       return `
         <div class="ex-last-row">
           <strong>Ultimo (${formatShortDateIT(lastInfo.dateISO)}):</strong>
@@ -2217,8 +2249,6 @@
           ${ormTag}
           <button type="button" class="btn-fix-last js-fix-last-ex" data-ex-id="${esc(ex.id)}" title="Correggi peso o ripetizioni della seduta precedente">✏️ Correggi</button>
         </div>
-        ${adviceHtml}
-        ${deloadHtml}
       `;
     }
     const defTxt = ex.defaultWeight > 0 ? `${formatDec(ex.defaultWeight)} kg` : "Da calibrare";
@@ -2353,7 +2383,19 @@
     const prefix = box.dataset.prefix || "";
     const lockTargets = box.dataset.lockTargets || ex.id;
     const isLocked = lockTargets.split(",").every(id => isExerciseLocked(draft, id));
-    box.innerHTML = renderLiveExerciseAdviceHtml(ex, draft.exercises[exId] || [], prefix, isLocked, lockTargets);
+    const setsArr = draft.exercises[exId] || [];
+    const workingTotal = setsArr.filter(s => !s.warmup).length;
+    const sessMuscleSets = getSessionMusclePlannedSets(
+      routine,
+      draft,
+      ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus)
+    );
+    const ctxOpts = {
+      sessionMuscleSets: sessMuscleSets,
+      plannedSets: workingTotal || ex.sets,
+      isSuperset: box.dataset.superset === "1"
+    };
+    box.innerHTML = renderAdviceAreaHtml(ex, setsArr, prefix, isLocked, lockTargets, ctxOpts);
   }
 
   function renderWeightStepperHtml(opts) {
@@ -2652,6 +2694,7 @@
                 </div>
                 ${ex.note ? `<div class="ex-note-box"><span>💡 ${esc(ex.note)}</span></div>` : ""}
                 ${renderLastSummaryHtml(ex, isLocked, { sessionMuscleSets: sessMuscleSets, plannedSets: setsData.filter(s => !s.warmup).length || ex.sets, isSuperset: false })}
+                <div class="js-live-ex-advice" data-ex-id="${esc(rawEx.id)}" data-lock-targets="${esc(rawEx.id)}" data-prefix="" data-superset="0">${renderAdviceAreaHtml(ex, setsData, "", isLocked, rawEx.id, { sessionMuscleSets: sessMuscleSets, plannedSets: setsData.filter(s => !s.warmup).length || ex.sets, isSuperset: false })}</div>
               </div>
 
               <!-- ZONA 2: CAMPI COMPILABILI & PARAMETRI MODIFICABILI -->
@@ -2704,8 +2747,6 @@
                   <button type="button" class="btn-rest-pill is-primary-rest js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
                 </div>
               </div>
-
-              <div class="js-live-ex-advice" data-ex-id="${esc(rawEx.id)}" data-lock-targets="${esc(rawEx.id)}" data-prefix="">${renderLiveExerciseAdviceHtml(ex, setsData, "", isLocked, rawEx.id)}</div>
             </div>
           </article>
         `;
@@ -2889,11 +2930,13 @@
             ${ex1._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 A solo oggi (al posto di ${esc(ex1._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx1.id)}">Ripristina</button></div>` : ""}
             ${ex1.note ? `<div class="ex-note-box"><span>💡 A: ${esc(ex1.note)}</span></div>` : ""}
             ${renderLastSummaryHtml(ex1, isSsLocked, { sessionMuscleSets: sessMuscleSetsA, plannedSets: setsA.filter(s => !s.warmup).length || ex1.sets, isSuperset: true })}
+            <div class="js-live-ex-advice" data-ex-id="${esc(ex1.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="A. ${esc(ex1.name)}" data-superset="1">${renderAdviceAreaHtml(ex1, setsA, `A. ${ex1.name}`, isSsLocked, ssLockIds, { sessionMuscleSets: sessMuscleSetsA, plannedSets: setsA.filter(s => !s.warmup).length || ex1.sets, isSuperset: true })}</div>
 
             <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border);">
               ${ex2._isTempSwap ? `<div class="ex-temp-swap-banner"><span>🔄 B solo oggi (al posto di ${esc(ex2._originalName)})</span><button type="button" class="btn-rest-pill js-restore-swap-ex" data-ex-id="${esc(rawEx2.id)}">Ripristina</button></div>` : ""}
               ${ex2.note ? `<div class="ex-note-box"><span>💡 B: ${esc(ex2.note)}</span></div>` : ""}
               ${renderLastSummaryHtml(ex2, isSsLocked, { sessionMuscleSets: sessMuscleSetsB, plannedSets: setsB.filter(s => !s.warmup).length || ex2.sets, isSuperset: true })}
+              <div class="js-live-ex-advice" data-ex-id="${esc(ex2.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="B. ${esc(ex2.name)}" data-superset="1">${renderAdviceAreaHtml(ex2, setsB, `B. ${ex2.name}`, isSsLocked, ssLockIds, { sessionMuscleSets: sessMuscleSetsB, plannedSets: setsB.filter(s => !s.warmup).length || ex2.sets, isSuperset: true })}</div>
             </div>
           </div>
 
@@ -2929,10 +2972,6 @@
                 <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>−1 B</button>
               </div>
             </div>
-          </div>
-
-          <div class="js-live-ex-advice" data-ex-id="${esc(ex1.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="A. ${esc(ex1.name)}">${renderLiveExerciseAdviceHtml(ex1, setsA, `A. ${ex1.name}`, isSsLocked, ssLockIds)}</div>
-          <div class="js-live-ex-advice" data-ex-id="${esc(ex2.id)}" data-lock-targets="${esc(ssLockIds)}" data-prefix="B. ${esc(ex2.name)}">${renderLiveExerciseAdviceHtml(ex2, setsB, `B. ${ex2.name}`, isSsLocked, ssLockIds)}</div>
           </div>
         </article>
       `;
@@ -7337,6 +7376,11 @@
     if (methSel) methSel.value = state.prefs.defaultProgressionMethod || "auto";
     const consSel = document.getElementById("prefConsolidationMode");
     if (consSel) consSel.value = state.prefs.consolidationMode || "balanced";
+    const explSel = document.getElementById("prefExplanationLevel");
+    if (explSel) {
+      const lvl = state.prefs.explanationLevel;
+      explSel.value = lvl === "simple" || lvl === "advanced" ? lvl : "intermediate";
+    }
     const autoApplyEl = document.getElementById("prefAutoApplyAdvice");
     if (autoApplyEl) autoApplyEl.checked = Boolean(state.prefs.autoApplyAdvice);
     const autoLockEl = document.getElementById("prefAutoLockCompleted");
@@ -7902,6 +7946,18 @@
         state.prefs.consolidationMode = S.CONSOLIDATION_MODES[e.target.value] ? e.target.value : "balanced";
         persist();
         showToast(`Consolidamento: ${S.CONSOLIDATION_MODES[state.prefs.consolidationMode].label}`, "success");
+      });
+    }
+
+    const explSel = document.getElementById("prefExplanationLevel");
+    if (explSel) {
+      explSel.addEventListener("change", e => {
+        const v = e.target.value;
+        state.prefs.explanationLevel = (v === "simple" || v === "advanced") ? v : "intermediate";
+        persist();
+        renderTrainView();
+        const labels = { simple: "Semplice", intermediate: "Intermedio", advanced: "Avanzato" };
+        showToast(`Spiegazioni: ${labels[state.prefs.explanationLevel]}`, "success");
       });
     }
 

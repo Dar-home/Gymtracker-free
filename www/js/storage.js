@@ -856,6 +856,7 @@
       persistentNotchPill: true,
       wakeLock: true,
       useRirInAdvice: true,
+      explanationLevel: "intermediate",
       autoApplyAdvice: false,
       autoLockCompleted: false,
       trainingGoal: "Misto",

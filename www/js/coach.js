@@ -418,6 +418,23 @@
   }
 
   /**
+   * Crea un passo del ragionamento con lo stesso contenuto in tre registri:
+   * discorsivo/semplice, standard e sintetico/tecnico. Il livello scelto
+   * dall'utente viene applicato solo in fase di rendering (app.js).
+   */
+  function reasonStep(icon, label, texts) {
+    const src = texts || {};
+    const standard = src.standard || src.detail || src.simple || src.advanced || "";
+    return {
+      icon,
+      label,
+      detail: standard,
+      simple: src.simple || standard,
+      advanced: src.advanced || standard
+    };
+  }
+
+  /**
    * Valuta necessità di scarico (deload) su base multi-seduta e volume settimanale.
    */
   function evaluateDeload(facts) {
@@ -438,6 +455,8 @@
     ) {
       return {
         reason: "1RM in calo per 3 sedute consecutive (≥5%): scarico (−15% carico) per smaltire fatica accumulata.",
+        reasonSimple: "Nelle ultime tre sedute hai sollevato sempre meno. Un periodo più leggero (−15% di carico) ti aiuta a recuperare e a ripartire più forte.",
+        reasonAdvanced: "1RM stimato in calo per 3 sedute consecutive (≥5%) → deload −15% per smaltimento fatica.",
         deloadWeight,
         targetReps: facts.range.min,
         reduceSets: facts.plannedSets >= 4
@@ -452,6 +471,8 @@
     ) {
       return {
         reason: "2 sedute consecutive sotto il target con alta fatica: uno scarico (−15%) accelera il recupero.",
+        reasonSimple: "Da due sedute fai fatica a chiudere le ripetizioni previste. Alleggerire del 15% per un po' ti permette di recuperare e tornare a spingere.",
+        reasonAdvanced: "2 sedute consecutive sotto target con fatica elevata (RIR ≤0,5 o calo marcato) → deload −15%.",
         deloadWeight,
         targetReps: facts.range.min,
         reduceSets: facts.plannedSets >= 4
@@ -466,6 +487,8 @@
     ) {
       return {
         reason: `Stallo da ${facts.stagnationSessions} sedute con volume settimanale alto (${formatDec(facts.weeklyMuscleInfo.total)} serie su ${facts.weeklyMuscleInfo.muscleGroup}): settimana di scarico consigliata.`,
+        reasonSimple: `Sono ${facts.stagnationSessions} sedute che il peso non sale e stai facendo molte serie per ${facts.weeklyMuscleInfo.muscleGroup}. Una settimana più leggera ti aiuta a sbloccarti.`,
+        reasonAdvanced: `Stallo ${facts.stagnationSessions} sedute + volume settimanale ${formatDec(facts.weeklyMuscleInfo.total)} set su ${facts.weeklyMuscleInfo.muscleGroup} in zona alta → deload 1 settimana.`,
         deloadWeight,
         targetReps: facts.range.min,
         reduceSets: true
@@ -508,17 +531,27 @@
     if (!isLowWeeklyVol && !isSteepJumpBridge && !isPlateauBridge) return null;
 
     let reason;
+    let reasonSimple;
+    let reasonAdvanced;
     if (isLowWeeklyVol) {
       reason = `${facts.plannedSets} serie chiuse bene per ${facts.cleanSessionsCount} sedute (calo ${facts.repDropOffPct}%) e volume settimanale su ${wInfo.muscleGroup} ancora basso (${formatDec(wInfo.total)}/${wInfo.landmarks.mavLow}–${wInfo.landmarks.mavHigh} serie): ha senso passare a ${nextSets} serie.`;
+      reasonSimple = `Da ${facts.cleanSessionsCount} sedute chiudi bene le serie previste, ma per ${wInfo.muscleGroup} fai ancora poche serie rispetto a quelle consigliate. Aggiungere una serie ti aiuta a crescere.`;
+      reasonAdvanced = `${facts.plannedSets} set chiusi per ${facts.cleanSessionsCount} sedute (drop-off ${facts.repDropOffPct}%) con volume ${wInfo.muscleGroup} sotto MAV (${formatDec(wInfo.total)}/${wInfo.landmarks.mavLow}–${wInfo.landmarks.mavHigh}) → ${nextSets} set.`;
     } else if (isSteepJumpBridge) {
       reason = `Il salto di carico (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%) è ampio e chiudi ${facts.plannedSets} serie pulite (calo ${facts.repDropOffPct}%): passare a ${nextSets} serie consolida il volume (+${Math.round((1 / facts.plannedSets) * 100)}%) prima del salto.`;
+      reasonSimple = `Il prossimo aumento di peso è bello grande, ma chiudi bene le serie che fai. Aggiungerne una ti dà più margine prima di alzare ancora il carico.`;
+      reasonAdvanced = `Salto +${formatDec(facts.adviceStep)} kg (+${facts.stepJumpPct}%) con ${facts.plannedSets} set puliti (drop-off ${facts.repDropOffPct}%) → ${nextSets} set (+${Math.round((1 / facts.plannedSets) * 100)}% volume) come ponte.`;
     } else {
       reason = `Stallo da ${facts.stagnationSessions} sedute ma con basso calo intra-seduta (${facts.repDropOffPct}%) e margine di volume: aggiungere la ${nextSets}ª serie sblocca lo stimolo.`;
+      reasonSimple = `Il peso è fermo da ${facts.stagnationSessions} sedute, però non cali molto tra una serie e l'altra. Prova ad aggiungere una serie per dare uno stimolo nuovo.`;
+      reasonAdvanced = `Stallo ${facts.stagnationSessions} sedute con drop-off basso (${facts.repDropOffPct}%) e margine volume → ${nextSets} set.`;
     }
 
     return {
       nextSets,
       reason,
+      reasonSimple,
+      reasonAdvanced,
       weight: facts.topWeight,
       reps: Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps)))
     };
@@ -529,23 +562,40 @@
    */
   function shouldConsolidateBeforeJump(facts) {
     if (facts.consolidationMode === "direct") {
-      return { consolidate: false, why: "Profilo Diretto: aumento immediato al raggiungimento del tetto." };
+      return {
+        consolidate: false,
+        why: "Profilo Diretto: aumento immediato al raggiungimento del tetto.",
+        whySimple: "Hai scelto il profilo Diretto: appena arrivi in cima al range di ripetizioni, il peso sale subito.",
+        whyAdvanced: "Profilo Diretto → incremento immediato al top range."
+      };
     }
 
     // Margine schiacciante (+2 rip. oltre il tetto o RIR 3+) -> salita sempre giustificata
     if (facts.avgReps >= facts.range.max + 2 || facts.isEasyRir) {
-      return { consolidate: false, why: "Margine evidente oltre il target: carico pronto per salire subito." };
+      return {
+        consolidate: false,
+        why: "Margine evidente oltre il target: carico pronto per salire subito.",
+        whySimple: "Hai superato il numero di ripetizioni previsto con margine: il peso è pronto per salire.",
+        whyAdvanced: `Margine oltre target (${formatDec(facts.avgReps)} rip.${facts.isEasyRir ? ", RIR 3+" : ""}) → aumento immediato.`
+      };
     }
 
     // 2ª seduta consecutiva al tetto (regola NSCA 2-for-2) -> confermato!
     if (facts.consecutiveTopHits >= 2) {
-      return { consolidate: false, why: `Target chiuso per ${facts.consecutiveTopHits} sedute consecutive (regola 2-for-2): peso consolidato.` };
+      return {
+        consolidate: false,
+        why: `Target chiuso per ${facts.consecutiveTopHits} sedute consecutive (regola 2-for-2): peso consolidato.`,
+        whySimple: `Hai chiuso il massimo delle ripetizioni per ${facts.consecutiveTopHits} sedute di fila: il peso è ormai tuo, puoi salire.`,
+        whyAdvanced: `Top-hit ${facts.consecutiveTopHits} sedute (2-for-2) → carico consolidato, +step.`
+      };
     }
 
     if (facts.consolidationMode === "conservative") {
       return {
         consolidate: true,
-        why: "Profilo Conservativo (2-for-2): consolida questo peso per 1 altra seduta per proteggere tendini e tecnica prima di salire."
+        why: "Profilo Conservativo (2-for-2): consolida questo peso per 1 altra seduta per proteggere tendini e tecnica prima di salire.",
+        whySimple: "Hai scelto il profilo Conservativo: fai un'altra seduta con questo peso per sicurezza, poi sali.",
+        whyAdvanced: "Profilo Conservativo (2-for-2) → 1 seduta di consolidamento prima del +step."
       };
     }
 
@@ -553,24 +603,32 @@
     if (facts.isZeroRir) {
       return {
         consolidate: true,
-        why: "Target chiuso al limite (RIR 0): stabilizza 1 seduta per consolidare tecnica e controllo prima di aumentare."
+        why: "Target chiuso al limite (RIR 0): stabilizza 1 seduta per consolidare tecnica e controllo prima di aumentare.",
+        whySimple: "Hai chiuso le ripetizioni arrivando proprio al limite. Fai un'altra seduta con lo stesso peso per consolidare la tecnica, poi sali.",
+        whyAdvanced: "Top range a RIR 0 → 1 seduta di consolidamento (tecnica/controllo) prima del +step."
       };
     }
     if (facts.stepJumpPct > 10) {
       return {
         consolidate: true,
-        why: `1ª chiusura del target prima di un salto ampio (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%): stabilizza 1 seduta (o testa il nuovo peso solo sulla Serie 1).`
+        why: `1ª chiusura del target prima di un salto ampio (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%): stabilizza 1 seduta (o testa il nuovo peso solo sulla Serie 1).`,
+        whySimple: `Hai chiuso il target per la prima volta, ma il prossimo aumento è bello grande (+${formatDec(facts.adviceStep)} kg). Fai un'altra seduta con questo peso, oppure prova il nuovo peso solo sulla prima serie.`,
+        whyAdvanced: `Prima chiusura target con salto +${formatDec(facts.adviceStep)} kg (+${facts.stepJumpPct}%) → 1 seduta di consolidamento o bridge solo S1.`
       };
     }
     if (facts.isForza && !facts.hasRir && facts.repDropOffPct > 10) {
       return {
         consolidate: true,
-        why: "In Forza il carico va consolidato con velocità costante su tutte le serie prima di salire."
+        why: "In Forza il carico va consolidato con velocità costante su tutte le serie prima di salire.",
+        whySimple: "Nella forza conta la velocità: se le ripetizioni calano tra le serie, meglio consolidare il peso ancora un po' prima di salire.",
+        whyAdvanced: `Forza senza RIR con drop-off ${facts.repDropOffPct}% → consolidamento (velocità costante).`
       };
     }
     return {
       consolidate: false,
-      why: `Salto sostenibile (+${facts.stepJumpPct}%) e chiusura pulita su tutte le serie: pronto a progredire.`
+      why: `Salto sostenibile (+${facts.stepJumpPct}%) e chiusura pulita su tutte le serie: pronto a progredire.`,
+      whySimple: "L'aumento di peso è ragionevole e hai chiuso bene tutte le serie: puoi salire.",
+      whyAdvanced: `Salto +${facts.stepJumpPct}% sostenibile con chiusura pulita → progressione.`
     };
   }
 
@@ -648,18 +706,22 @@
           payload: { reps: suggestedReps }
         }],
         reasoning: [
-          {
-            icon: "🎯",
-            label: `Metodo attivo: ${facts.methodMeta.label}`,
-            detail: `Scopo ${facts.categoryLabel} (${facts.plannedSets} × ${facts.range.min}–${facts.range.max} rip.).`
-          },
-          {
-            icon: "📊",
-            label: liveIncomplete
+          reasonStep("🎯", `Metodo attivo: ${facts.methodMeta.label}`, {
+            simple: `Qui non c'è un peso esterno da registrare: lavoriamo sulle ripetizioni. L'obiettivo è ${facts.categoryLabel.toLowerCase()}, con ${facts.plannedSets} serie da ${facts.range.min} a ${facts.range.max} ripetizioni.`,
+            standard: `Scopo ${facts.categoryLabel} (${facts.plannedSets} × ${facts.range.min}–${facts.range.max} rip.).`,
+            advanced: `Metodo ${facts.methodMeta.label} · ${facts.categoryLabel} ${facts.plannedSets}×${facts.range.min}–${facts.range.max} · progressione a reps (carico esterno 0).`
+          }),
+          reasonStep(
+            "📊",
+            liveIncomplete
               ? `Seduta in corso (${facts.n}/${facts.plannedSets} serie)`
               : `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
-            detail: `Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps}) · Nessun carico esterno registrato.`
-          }
+            {
+              simple: `Hai fatto queste ripetizioni: ${facts.validSets.map(s => s.reps).join(", ")}. In totale ${facts.totalReps} ripetizioni, senza peso esterno.`,
+              standard: `Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps}) · Nessun carico esterno registrato.`,
+              advanced: `Reps [${facts.validSets.map(s => s.reps).join(", ")}] · tot ${facts.totalReps} · carico esterno assente.`
+            }
+          )
         ],
         deload: null,
         setProgression: null
@@ -672,33 +734,38 @@
     const setProg = evaluateSetProgression(facts, deload);
 
     // Popola i fatti base nel trace di ragionamento
-    reasoning.push({
-      icon: "🎯",
-      label: `Metodo attivo: ${facts.methodMeta.label}`,
-      detail: `Scopo ${facts.categoryLabel} (${facts.plannedSets}×${facts.range.min}–${facts.range.max}) · Incremento ±${formatDec(facts.adviceStep)} kg (${facts.stepJumpPct > 0 ? "+" + facts.stepJumpPct + "%" : "—"}).`
-    });
-    reasoning.push({
-      icon: "📊",
-      label: facts.isLiveEstimate
+    reasoning.push(reasonStep("🎯", `Metodo attivo: ${facts.methodMeta.label}`, {
+      simple: `Lavoriamo su ${facts.plannedSets} serie da ${facts.range.min} a ${facts.range.max} ripetizioni, con un obiettivo di ${facts.categoryLabel.toLowerCase()}. Il peso si muove di ${formatDec(facts.adviceStep)} kg per volta.`,
+      standard: `Scopo ${facts.categoryLabel} (${facts.plannedSets}×${facts.range.min}–${facts.range.max}) · Incremento ±${formatDec(facts.adviceStep)} kg (${facts.stepJumpPct > 0 ? "+" + facts.stepJumpPct + "%" : "—"}).`,
+      advanced: `${facts.categoryLabel} ${facts.plannedSets}×${facts.range.min}–${facts.range.max} · step ±${formatDec(facts.adviceStep)} kg${facts.stepJumpPct > 0 ? ` (+${facts.stepJumpPct}%)` : ""}.`
+    }));
+    reasoning.push(reasonStep(
+      "📊",
+      facts.isLiveEstimate
         ? `Seduta in corso (${facts.n}/${facts.plannedSets} serie)`
         : `Ultima seduta (${facts.n}/${facts.plannedSets} serie)`,
-      detail: `Carico ${facts.isLiveEstimate ? "attuale" : "top"} ${formatDec(facts.topWeight)} kg · Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps})${facts.repDropOffPct > 0 ? " · Calo S1→ultima: " + facts.repDropOffPct + "%" : ""}${facts.hasRir ? " · RIR medio " + formatDec(facts.avgRir) : ""}.`
-    });
+      {
+        simple: `Hai usato ${formatDec(facts.topWeight)} kg e hai fatto queste ripetizioni: ${facts.validSets.map(s => s.reps).join(", ")}, per un totale di ${facts.totalReps}.${facts.repDropOffPct > 0 ? ` Tra la prima e l'ultima serie hai perso il ${facts.repDropOffPct}% delle ripetizioni.` : ""}${facts.hasRir ? ` Il RIR medio è ${formatDec(facts.avgRir)}: in pratica ti restavano circa ${formatDec(facts.avgRir)} ripetizioni di riserva.` : ""}`,
+        standard: `Carico ${facts.isLiveEstimate ? "attuale" : "top"} ${formatDec(facts.topWeight)} kg · Ripetizioni: [${facts.validSets.map(s => s.reps).join(", ")}] (tot. ${facts.totalReps})${facts.repDropOffPct > 0 ? " · Calo S1→ultima: " + facts.repDropOffPct + "%" : ""}${facts.hasRir ? " · RIR medio " + formatDec(facts.avgRir) : ""}.`,
+        advanced: `Top ${formatDec(facts.topWeight)} kg · reps [${facts.validSets.map(s => s.reps).join(", ")}] · tot ${facts.totalReps}${facts.repDropOffPct > 0 ? ` · drop-off S1→Sn ${facts.repDropOffPct}%` : ""}${facts.hasRir ? ` · RIR medio ${formatDec(facts.avgRir)}` : ""}.`
+      }
+    ));
     if (facts.histSummaries.length >= 2) {
-      reasoning.push({
-        icon: "🗓️",
-        label: `Trend multi-seduta (${facts.histSummaries.length} sedute)`,
-        detail: `Conferme al tetto: ${facts.consecutiveTopHits} · Sedute sotto minimo: ${facts.consecutiveBelowMin}${facts.stagnationSessions >= 3 ? " · Stallo rilevato (" + facts.stagnationSessions + " sedute)" : ""}.`
-      });
+      reasoning.push(reasonStep("🗓️", `Trend multi-seduta (${facts.histSummaries.length} sedute)`, {
+        simple: `Nelle ultime ${facts.histSummaries.length} sedute hai chiuso il massimo delle ripetizioni ${facts.consecutiveTopHits} volte e sei rimasto sotto il minimo ${facts.consecutiveBelowMin} volte.${facts.stagnationSessions >= 3 ? ` Il peso è fermo da ${facts.stagnationSessions} sedute.` : ""}`,
+        standard: `Conferme al tetto: ${facts.consecutiveTopHits} · Sedute sotto minimo: ${facts.consecutiveBelowMin}${facts.stagnationSessions >= 3 ? " · Stallo rilevato (" + facts.stagnationSessions + " sedute)" : ""}.`,
+        advanced: `Storico ${facts.histSummaries.length} sedute · top-hit ${facts.consecutiveTopHits} · below-min ${facts.consecutiveBelowMin}${facts.stagnationSessions >= 3 ? ` · stallo ${facts.stagnationSessions}` : ""}.`
+      }));
     }
     if (facts.weeklyMuscleInfo) {
       const w = facts.weeklyMuscleInfo;
       const zLbl = w.zone === "below_mev" ? "Sotto MEV" : (w.zone === "high_mrv" ? "Alto / MRV" : "Ottimale MAV");
-      reasoning.push({
-        icon: "🧱",
-        label: `Volume settimanale ${w.muscleGroup}`,
-        detail: `${formatDec(w.total)} serie effettive (${w.direct} dir.${w.indirect > 0 ? " + " + formatDec(w.indirect) + " ind." : ""}) · Zona: ${zLbl} (target ${w.landmarks.mavLow}–${w.landmarks.mavHigh}).`
-      });
+      const zSimple = w.zone === "below_mev" ? "sotto il minimo consigliato" : (w.zone === "high_mrv" ? "sopra il massimo consigliato" : "nel range giusto");
+      reasoning.push(reasonStep("🧱", `Volume settimanale ${w.muscleGroup}`, {
+        simple: `Questa settimana hai fatto circa ${formatDec(w.total)} serie per ${w.muscleGroup}, di cui ${w.direct} direttamente. La zona consigliata va da ${w.landmarks.mavLow} a ${w.landmarks.mavHigh} serie: sei ${zSimple}.`,
+        standard: `${formatDec(w.total)} serie effettive (${w.direct} dir.${w.indirect > 0 ? " + " + formatDec(w.indirect) + " ind." : ""}) · Zona: ${zLbl} (target ${w.landmarks.mavLow}–${w.landmarks.mavHigh}).`,
+        advanced: `${formatDec(w.total)} set eff. (${w.direct} dir.${w.indirect > 0 ? ` + ${formatDec(w.indirect)} ind.` : ""}) · ${zLbl} · MAV ${w.landmarks.mavLow}–${w.landmarks.mavHigh}.`
+      }));
     }
 
     let result = null;
@@ -707,11 +774,11 @@
     // GESTIONE VOLUME INCOMPLETO (es. fatte 1-2 serie su 4 pianificate)
     // ------------------------------------------------------------------
     if (facts.incompleteVolume && !facts.isLiveEstimate && facts.avgReps < facts.range.max + 3 && !facts.belowMinOnMajority) {
-      reasoning.push({
-        icon: "⚠️",
-        label: "Volume incompleto",
-        detail: `Hai svolto ${facts.n} serie su ${facts.plannedSets} pianificate: completa prima tutte le serie prima di salire di peso.`
-      });
+      reasoning.push(reasonStep("⚠️", "Volume incompleto", {
+        simple: `Hai fatto solo ${facts.n} serie su ${facts.plannedSets} previste. Prima di aumentare il peso conviene completare tutte le serie.`,
+        standard: `Hai svolto ${facts.n} serie su ${facts.plannedSets} pianificate: completa prima tutte le serie prima di salire di peso.`,
+        advanced: `Volume ${facts.n}/${facts.plannedSets} · incremento sospeso finché il volume non è completo.`
+      }));
       result = {
         action: "maintain",
         title: `🎯 Completa ${facts.plannedSets} serie a ${formatDec(facts.topWeight)} kg`,
@@ -758,11 +825,11 @@
         ? (guardUniform ? (guardWeights[0] || facts.topWeight) : null)
         : facts.topWeight;
       const weightTxt = displayWeight != null ? ` a ${formatDec(displayWeight)} kg` : " (piano attuale)";
-      reasoning.push({
-        icon: "⏳",
-        label: "Seduta in corso",
-        detail: `Metodo ${facts.methodMeta.label}: oggi chiudi il volume a ${formatDec(facts.topWeight)} kg; il salto di carico si decide a fine seduta.`
-      });
+      reasoning.push(reasonStep("⏳", "Seduta in corso", {
+        simple: `Oggi stai seguendo il metodo ${facts.methodMeta.label}. Il peso non si cambia a metà allenamento: finisci le serie rimaste a ${formatDec(facts.topWeight)} kg e decideremo il salto alla prossima seduta.`,
+        standard: `Metodo ${facts.methodMeta.label}: oggi chiudi il volume a ${formatDec(facts.topWeight)} kg; il salto di carico si decide a fine seduta.`,
+        advanced: `${facts.methodMeta.label} · volume residuo a ${formatDec(facts.topWeight)} kg · progressione carico rimandata a fine sessione.`
+      }));
       result = {
         action: "maintain",
         title: isMyo
@@ -865,11 +932,11 @@
         suggestedSets.push(i === 0 ? { weight: nextTopW, reps: nextTopR } : { weight: finalBackW, reps: finalBackR });
       }
 
-      reasoning.push({
-        icon: "⚡",
-        label: "Valutazione Top-Set + Back-Off",
-        detail: `Top-Set ${formatDec(nextTopW)} kg × ${nextTopR} · ${Math.max(0, facts.plannedSets - 1)} Back-Off a ${formatDec(finalBackW)} kg × ${finalBackR} (~90%).`
-      });
+      reasoning.push(reasonStep("⚡", "Valutazione Top-Set + Back-Off", {
+        simple: `Oggi fai la prima serie più pesante (${formatDec(nextTopW)} kg per ${nextTopR} ripetizioni) e le altre un po' più leggere, circa il 90% del carico (${formatDec(finalBackW)} kg per ${finalBackR}).`,
+        standard: `Top-Set ${formatDec(nextTopW)} kg × ${nextTopR} · ${Math.max(0, facts.plannedSets - 1)} Back-Off a ${formatDec(finalBackW)} kg × ${finalBackR} (~90%).`,
+        advanced: `Top ${formatDec(nextTopW)}×${nextTopR} + ${Math.max(0, facts.plannedSets - 1)}× back-off ${formatDec(finalBackW)}×${finalBackR} (≈90% top).`
+      }));
 
       result = {
         action,
@@ -927,7 +994,11 @@
           : { consolidate: false, why: "" };
         if ((!facts.isLiveEstimate || !facts.incompleteVolume) && facts.hitTopOnAll && consAll.consolidate) {
           const bridgeSets = buildDdpBridgeSets(facts, incWeight);
-          reasoning.push({ icon: "🛡️", label: "Consolidamento Bilanciato", detail: consAll.why });
+          reasoning.push(reasonStep("🛡️", "Consolidamento Bilanciato", {
+            simple: consAll.whySimple || consAll.why,
+            standard: consAll.why,
+            advanced: consAll.whyAdvanced || consAll.why
+          }));
           result = {
             action: "consolidate",
             title: `🛡️ Consolida ${formatDec(facts.topWeight)} kg × ${facts.range.max} (1 seduta)`,
@@ -1021,11 +1092,11 @@
           }
 
           if (isAscendingRamp) {
-            reasoning.push({
-              icon: "📶",
-              label: "Serie a carico crescente rilevate",
-              detail: `Carichi da ${formatDec(facts.minWeight)} a ${formatDec(facts.topWeight)} kg: la progressione viene valutata sulle serie al carico top (${formatDec(facts.topWeight)} kg) senza far scavalcare le serie più leggere.`
-            });
+            reasoning.push(reasonStep("📶", "Serie a carico crescente rilevate", {
+              simple: `Hai usato pesi diversi tra le serie, da ${formatDec(facts.minWeight)} a ${formatDec(facts.topWeight)} kg. Il consiglio si basa sulle serie più pesanti, quelle a ${formatDec(facts.topWeight)} kg, e non tocca quelle più leggere.`,
+              standard: `Carichi da ${formatDec(facts.minWeight)} a ${formatDec(facts.topWeight)} kg: la progressione viene valutata sulle serie al carico top (${formatDec(facts.topWeight)} kg) senza far scavalcare le serie più leggere.`,
+              advanced: `Ramp ${formatDec(facts.minWeight)}→${formatDec(facts.topWeight)} kg: progressione valutata sul top set (${formatDec(facts.topWeight)} kg), set leggeri esclusi.`
+            }));
           }
 
           const allWorkingUpgraded = workingSetCount > 0 && upgradedIndices.length === workingSetCount;
@@ -1101,11 +1172,11 @@
             };
           } else if (upgradedIndices.length > 0) {
             const summaryTxt = perSetPlan.map((s, idx) => `S${idx + 1}: ${formatDec(s.weight)}×${s.reps}`).join(" · ");
-            reasoning.push({
-              icon: "🔄",
-              label: "Progressione per singola serie (DDP)",
-              detail: `Serie ${upgradedIndices.join(", ")} al tetto (${facts.range.max}+ rip.) → salgono subito di +${formatDec(facts.adviceStep)} kg; le altre restano al peso attuale puntando a +1 rip.`
-            });
+            reasoning.push(reasonStep("🔄", "Progressione per singola serie (DDP)", {
+              simple: `Le serie ${upgradedIndices.join(", ")} hanno già raggiunto ${facts.range.max} ripetizioni, quindi salgono subito di ${formatDec(facts.adviceStep)} kg. Le altre restano al peso di prima e puntano a una ripetizione in più.`,
+              standard: `Serie ${upgradedIndices.join(", ")} al tetto (${facts.range.max}+ rip.) → salgono subito di +${formatDec(facts.adviceStep)} kg; le altre restano al peso attuale puntando a +1 rip.`,
+              advanced: `Set ${upgradedIndices.join(", ")} @top → +${formatDec(facts.adviceStep)} kg; altri set invariati, target +1 rep.`
+            }));
             result = {
               action: "increase",
               title: `📈 Sali su Serie ${upgradedIndices.join(", ")} → ${formatDec(perSetPlan[upgradedIndices[0] - 1].weight)} kg`,
@@ -1165,13 +1236,17 @@
       const missingToGoal = Math.max(0, repGoal - facts.totalReps);
       const missingToMin = Math.max(0, minGoal - facts.totalReps);
 
-      reasoning.push({
-        icon: "🔢",
-        label: `Obiettivo Rep-Goal: ${facts.totalReps} / ${repGoal} rip.`,
-        detail: isPartialLive
+      reasoning.push(reasonStep("🔢", `Obiettivo Rep-Goal: ${facts.totalReps} / ${repGoal} rip.`, {
+        simple: isPartialLive
+          ? `Hai fatto ${facts.totalReps} ripetizioni. Per restare in linea te ne servono tra ${minPace} e ${goalPace} su ognuna delle ${activeSets} serie svolte; in tutta la seduta il minimo è ${minGoal}.`
+          : `Il minimo per una seduta completa è ${minGoal} ripetizioni su ${facts.plannedSets} serie, con un range da ${facts.range.min} a ${facts.range.max} per serie.`,
+        standard: isPartialLive
           ? `Passo su ${activeSets} serie svolte: ${minPace}–${goalPace} rip. · Totale seduta atteso ${minGoal}–${repGoal} rip. su ${facts.plannedSets} serie.`
-          : `Minimo accettabile ${minGoal} rip. su ${facts.plannedSets} serie (range ${facts.range.min}–${facts.range.max}).`
-      });
+          : `Minimo accettabile ${minGoal} rip. su ${facts.plannedSets} serie (range ${facts.range.min}–${facts.range.max}).`,
+        advanced: isPartialLive
+          ? `${facts.totalReps}/${repGoal} · passo ${activeSets} set: ${minPace}–${goalPace} · totale ${minGoal}–${repGoal} su ${facts.plannedSets}.`
+          : `Rep-Goal ${repGoal} · min ${minGoal} su ${facts.plannedSets} set (${facts.range.min}–${facts.range.max}/set).`
+      }));
 
       const belowPacePartial = isPartialLive && facts.totalReps < minPace - Math.max(1, activeSets);
       const belowFullSession = !isPartialLive && facts.totalReps < minGoal - 2 && (facts.consecutiveBelowMin >= 2 || facts.totalReps < minGoal - facts.plannedSets);
@@ -1315,11 +1390,11 @@
         nextR = facts.range.max;
       }
 
-      reasoning.push({
-        icon: "🌊",
-        label: nextWaveLabel,
-        detail: `Ciclo 3 onde: Accumulo (${facts.range.max} rip.) → Intensificazione (+${formatDec(step)} kg × ${midReps}) → Picco (+${formatDec(step * 2)} kg × ${facts.range.min}).`
-      });
+      reasoning.push(reasonStep("🌊", nextWaveLabel, {
+        simple: `Il ciclo a onde alterna tre fasi: una con più ripetizioni e peso base, una intermedia e una con peso più alto e meno ripetizioni. Adesso tocca a: ${nextWaveLabel}.`,
+        standard: `Ciclo 3 onde: Accumulo (${facts.range.max} rip.) → Intensificazione (+${formatDec(step)} kg × ${midReps}) → Picco (+${formatDec(step * 2)} kg × ${facts.range.min}).`,
+        advanced: `Onde: accumulo ${facts.range.max} rep → +${formatDec(step)} kg × ${midReps} → +${formatDec(step * 2)} kg × ${facts.range.min}. Fase corrente: ${nextWaveLabel}.`
+      }));
 
       result = {
         action,
@@ -1400,11 +1475,11 @@
     if (!result) {
       if (facts.belowMinOnMajority || (facts.isForza && facts.belowMinCount > 0 && facts.isZeroRir)) {
         if (facts.consecutiveBelowMin <= 1 && facts.hadGoodPreviousSession && facts.minRepsDone >= facts.range.min - 2) {
-          reasoning.push({
-            icon: "🌤️",
-            label: "Protezione giornata storta",
-            detail: "Solo 1 seduta sotto il minimo dopo una seduta positiva: nessun taglio immediato del carico."
-          });
+          reasoning.push(reasonStep("🌤️", "Protezione giornata storta", {
+            simple: "È andata male una sola volta dopo una seduta buona: può succedere per stanchezza o poco sonno. Tieni lo stesso peso e riprova.",
+            standard: "Solo 1 seduta sotto il minimo dopo una seduta positiva: nessun taglio immediato del carico.",
+            advanced: `1 seduta sotto range (${facts.minRepsDone} < ${facts.range.min}) dopo sessione positiva → nessun decremento.`
+          }));
           result = {
             action: "maintain",
             title: `🎯 Giornata no: mantieni ${formatDec(facts.topWeight)} kg`,
@@ -1437,11 +1512,11 @@
         }
       } else if (!(facts.isLiveEstimate && facts.incompleteVolume) && (facts.hitTopOnAll || facts.avgReps >= facts.range.max + 2 || (facts.isEasyRir && facts.avgReps >= facts.range.min && !facts.isForza))) {
         const cons = shouldConsolidateBeforeJump(facts);
-        reasoning.push({
-          icon: cons.consolidate ? "🛡️" : "✅",
-          label: cons.consolidate ? "Consolidamento consigliato" : "Pronto all'aumento",
-          detail: cons.why
-        });
+        reasoning.push(reasonStep(cons.consolidate ? "🛡️" : "✅", cons.consolidate ? "Consolidamento consigliato" : "Pronto all'aumento", {
+          simple: cons.whySimple || cons.why,
+          standard: cons.why,
+          advanced: cons.whyAdvanced || cons.why
+        }));
 
         if (cons.consolidate) {
           const bridgeSets = buildDdpBridgeSets(facts, incWeight);
@@ -1529,11 +1604,11 @@
     // ("Riduci a 55 kg" accanto a "Scarico a 50 kg" nello stesso box).
     // ------------------------------------------------------------------
     if (deload && result && result.action !== "calibrate" && !result.isDeload) {
-      reasoning.push({
-        icon: "🔋",
-        label: "Scarico consigliato",
-        detail: deload.reason
-      });
+      reasoning.push(reasonStep("🔋", "Scarico consigliato", {
+        simple: deload.reasonSimple || deload.reason,
+        standard: deload.reason,
+        advanced: deload.reasonAdvanced || deload.reason
+      }));
       result = {
         action: "decrease",
         isDeload: true,
@@ -1565,7 +1640,11 @@
     // 1. Aumento automatico numero di serie (3 -> 4)
     if (setProg) {
       tips.push(`➕ Volume: ${setProg.reason}`);
-      reasoning.push({ icon: "➕", label: `Aumento serie (${facts.plannedSets}→${setProg.nextSets})`, detail: setProg.reason });
+      reasoning.push(reasonStep("➕", `Aumento serie (${facts.plannedSets}→${setProg.nextSets})`, {
+        simple: setProg.reasonSimple || setProg.reason,
+        standard: setProg.reason,
+        advanced: setProg.reasonAdvanced || setProg.reason
+      }));
       actions.push({
         type: "add_set",
         primary: false,
@@ -1579,8 +1658,18 @@
       const restMsg = facts.restIssue === "dropoff_short_rest"
         ? `Calo ripetizioni del ${facts.repDropOffPct}% tra Serie 1 e ultima (soglia ${facts.dropThreshold}%): allunga il recupero a ${formatRestShort(facts.suggestedRestSec)} per proteggere il volume.`
         : `Recupero attuale (${formatRestShort(facts.currentRestSec)}) breve per ${facts.categoryLabel} su questo esercizio: ottimale ${formatRestShort(facts.suggestedRestSec)}.`;
+      const restSimple = facts.restIssue === "dropoff_short_rest"
+        ? `Tra la prima e l'ultima serie hai perso il ${facts.repDropOffPct}% delle ripetizioni. Succede spesso quando il recupero è troppo corto: prova ad allungarlo a ${formatRestShort(facts.suggestedRestSec)}.`
+        : `Per questo tipo di esercizio il recupero attuale (${formatRestShort(facts.currentRestSec)}) è un po' corto: meglio ${formatRestShort(facts.suggestedRestSec)}.`;
+      const restAdvanced = facts.restIssue === "dropoff_short_rest"
+        ? `Drop-off S1→Sn ${facts.repDropOffPct}% (soglia ${facts.dropThreshold}%) → recupero ${formatRestShort(facts.currentRestSec)}→${formatRestShort(facts.suggestedRestSec)}.`
+        : `Recupero ${formatRestShort(facts.currentRestSec)} < ottimale ${formatRestShort(facts.suggestedRestSec)} per ${facts.categoryLabel}.`;
       tips.push(`⏱️ ${restMsg}`);
-      reasoning.push({ icon: "⏱️", label: "Analisi recupero", detail: restMsg });
+      reasoning.push(reasonStep("⏱️", "Analisi recupero", {
+        simple: restSimple,
+        standard: restMsg,
+        advanced: restAdvanced
+      }));
       actions.push({
         type: "adjust_rest",
         primary: false,
@@ -1590,7 +1679,11 @@
     } else if (facts.highDropOff) {
       const dropMsg = `Calo del ${facts.repDropOffPct}% tra Serie 1 e ultima: prova a lasciare 1 rip. di buffer sulla Serie 1 oppure passa a Top-Set + Back-Off.`;
       tips.push(`⚡ ${dropMsg}`);
-      reasoning.push({ icon: "⚡", label: "Drop-off elevato", detail: dropMsg });
+      reasoning.push(reasonStep("⚡", "Drop-off elevato", {
+        simple: `Hai perso il ${facts.repDropOffPct}% di ripetizioni tra la prima e l'ultima serie. Prova a lasciare una ripetizione di riserva nella prima serie, oppure passa a Top-Set + Back-Off.`,
+        standard: dropMsg,
+        advanced: `Drop-off ${facts.repDropOffPct}% oltre soglia → buffer −1 rep sul set 1 o switch a Top-Set/Back-Off.`
+      }));
     }
 
     // 3. Stallo multi-seduta (3+ sedute piatte) -> suggerisci cambio metodo 1-Click
@@ -1601,7 +1694,11 @@
       const altMeta = S.TRAINING_METHODS[altMethod];
       const stallMsg = `Stallo da ${facts.stagnationSessions} sedute sullo stesso carico: prova a cambiare stimolo con ${altMeta.label}.`;
       tips.push(`🔀 ${stallMsg}`);
-      reasoning.push({ icon: "🔀", label: "Uscita da stallo", detail: stallMsg });
+      reasoning.push(reasonStep("🔀", "Uscita da stallo", {
+        simple: `Sono ${facts.stagnationSessions} sedute che il peso non sale. Per sbloccarti prova a cambiare stimolo con ${altMeta.label}.`,
+        standard: stallMsg,
+        advanced: `Stallo ${facts.stagnationSessions} sedute @${formatDec(facts.topWeight)} kg → switch metodo ${altMeta.label}.`
+      }));
       actions.push({
         type: "switch_method",
         primary: false,
