@@ -8,7 +8,8 @@
   const T = global.GymTimers;
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
-  const APP_BUILD = "2026-12-11.1";
+  const ASK = global.GymAsk || null;
+  const APP_BUILD = "2026-12-11.2";
 
   let state = null;
   let currentTab = "train";
@@ -26,6 +27,8 @@
   let recoveryBannerDismissed = false;
   let toastTimer = null;
   let restAutoCloseTimerId = null;
+  let jumpNextFabTarget = null;
+  let jumpNextFabRaf = 0;
 
   function hapticTap(ms) {
     if (navigator && typeof navigator.vibrate === "function") {
@@ -1243,24 +1246,55 @@
     };
   }
 
+  function jumpTargetIsOnScreen(target) {
+    if (!target || !target.selector) return false;
+    const el = document.querySelector(target.selector);
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    const vh = global.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    if (!vh) return false;
+    const line = vh * 0.42;
+    return rect.top <= line && rect.bottom >= line;
+  }
+
+  function syncJumpNextFabVisibility() {
+    const fab = document.getElementById("btnJumpNextExercise");
+    if (!fab) return;
+    if (!jumpNextFabTarget) {
+      fab.classList.remove("visible");
+      return;
+    }
+    // Fuori dal tab Allenamento il riquadro di destinazione non è misurabile:
+    // il FAB resta disponibile e al tocco riporta alla seduta.
+    if (currentTab !== "train") {
+      fab.classList.add("visible");
+      return;
+    }
+    fab.classList.toggle("visible", !jumpTargetIsOnScreen(jumpNextFabTarget));
+  }
+
   function updateJumpNextFab() {
     const fab = document.getElementById("btnJumpNextExercise");
     if (!fab) return;
-    if (currentTab !== "train" || !state || !state.routines || !state.routines.length) {
+    if (!state || !state.routines || !state.routines.length) {
+      jumpNextFabTarget = null;
       fab.classList.remove("visible", "is-finish");
       return;
     }
     const routine = state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
     if (!routine || !routine.exercises || !routine.exercises.length) {
+      jumpNextFabTarget = null;
       fab.classList.remove("visible", "is-finish");
       return;
     }
     const draft = getOrCreateDraft(routine);
     const target = findNextPendingTrainTarget(routine, draft);
     if (!target) {
+      jumpNextFabTarget = null;
       fab.classList.remove("visible", "is-finish");
       return;
     }
+    jumpNextFabTarget = target;
     const numEl = document.getElementById("jumpNextNum");
     const txtEl = document.getElementById("jumpNextText");
     if (numEl) numEl.textContent = target.numLabel;
@@ -1270,10 +1304,19 @@
         : (target.inProgress ? `Riprendi · ${target.title}` : `Prossimo · ${target.title}`);
     }
     fab.classList.toggle("is-finish", target.type === "finish");
-    fab.classList.add("visible");
+    syncJumpNextFabVisibility();
   }
 
   function jumpToNextPendingExercise() {
+    if (currentTab !== "train") {
+      switchTab("train");
+      if (global.requestAnimationFrame) {
+        global.requestAnimationFrame(() => jumpToNextPendingExercise());
+      } else {
+        setTimeout(() => jumpToNextPendingExercise(), 0);
+      }
+      return;
+    }
     if (!state || !state.routines || !state.routines.length) return;
     const routine = state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
     if (!routine) return;
@@ -1863,6 +1906,286 @@
     showToast(exIds.length > 1 ? "↩ Superserie ripristinata" : "↩ Esercizio ripristinato");
   }
 
+  /* ==========================================================================
+     CHIEDI AL COACH — risposte offline dai dati reali + domanda libera all'AI
+     ========================================================================== */
+  let askChat = [];
+  let askExerciseId = null;
+  let askBusy = false;
+
+  function getAskRoutine() {
+    if (!state || !Array.isArray(state.routines) || !state.routines.length) return null;
+    return state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
+  }
+
+  function buildAskContext(exId) {
+    const routine = getAskRoutine();
+    if (!routine || !Array.isArray(routine.exercises) || !routine.exercises.length) return null;
+    const draft = getOrCreateDraft(routine);
+    const rawEx = routine.exercises.find(e => e.id === exId) || routine.exercises[0];
+    const ex = getEffectiveExercise(rawEx, draft);
+    const sets = (draft.exercises && draft.exercises[rawEx.id]) || [];
+    const lastInfo = getLastExerciseSummary(ex);
+    const recent = getRecentExerciseHistory(ex, 5);
+    const muscleGroup = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
+    const workingCount = sets.filter(s => !s.warmup).length;
+    const advice = computeProgressionAdvice(ex, lastInfo, {
+      recentHistory: recent,
+      plannedSets: workingCount || ex.sets,
+      sessionMuscleSets: getSessionMusclePlannedSets(routine, draft, muscleGroup)
+    });
+
+    let weekly = null;
+    if (C && typeof C.computeWeeklyMuscleVolume === "function") {
+      const map = C.computeWeeklyMuscleVolume(state.history || [], state.prefs.includeIndirectVolume !== false);
+      const info = map[muscleGroup];
+      if (info) weekly = { sets: info.total, landmarks: info.landmarks };
+    }
+
+    let method = null;
+    if (advice && advice.methodId && S.TRAINING_METHODS[advice.methodId]) {
+      method = S.TRAINING_METHODS[advice.methodId];
+    } else if (ex.progressionMethod && S.TRAINING_METHODS[ex.progressionMethod]) {
+      method = S.TRAINING_METHODS[ex.progressionMethod];
+    }
+
+    let alternatives = [];
+    if (PT && typeof PT.getAlternativesForExercise === "function") {
+      try {
+        alternatives = PT.getAlternativesForExercise(ex, state.prefs.trainerProfile || null) || [];
+      } catch { alternatives = []; }
+    }
+
+    const lastSession = (state.history || []).slice().sort((a, b) =>
+      String(b.dateISO || "").localeCompare(String(a.dateISO || ""))
+    )[0];
+    let daysSinceLast = null;
+    if (lastSession && lastSession.dateISO) {
+      const iso = String(lastSession.dateISO).slice(0, 10);
+      const dt = new Date(iso.length === 10 ? iso + "T12:00:00" : lastSession.dateISO);
+      if (!Number.isNaN(dt.getTime())) {
+        daysSinceLast = Math.max(0, Math.round((Date.now() - dt.getTime()) / 86400000));
+      }
+    }
+
+    return {
+      level: getExplanationLevel(),
+      routineName: routine.name,
+      ex,
+      sets,
+      lastInfo,
+      recent,
+      advice,
+      weekly,
+      method,
+      alternatives,
+      prefs: state.prefs,
+      daysSinceLast
+    };
+  }
+
+  function askNl2br(text) {
+    return esc(String(text || "")).replace(/\n/g, "<br>");
+  }
+
+  function askAiAvailable() {
+    if (!PT || typeof PT.loadAiConfig !== "function" || typeof PT.askAi !== "function") return false;
+    try {
+      const cfg = PT.loadAiConfig();
+      return Boolean(cfg && cfg.apiKey);
+    } catch {
+      return false;
+    }
+  }
+
+  function renderAskChat() {
+    const log = document.getElementById("askChatLog");
+    if (!log) return;
+    if (!askChat.length) {
+      log.innerHTML = `<div class="ask-empty">Scegli una domanda qui sotto oppure scrivine una tua. Le risposte offline usano solo i tuoi dati salvati sul telefono.</div>`;
+    } else {
+      log.innerHTML = askChat.map(m => `
+        <div class="ask-msg ask-${m.role === "user" ? "user" : "coach"}">
+          <div class="ask-msg-bubble">${askNl2br(m.text)}</div>
+        </div>
+      `).join("");
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function askBodyHtml() {
+    const routine = getAskRoutine();
+    const exercises = (routine && Array.isArray(routine.exercises)) ? routine.exercises : [];
+    const selectedId = askExerciseId || (exercises[0] && exercises[0].id) || "";
+    const exOptions = exercises.map(e =>
+      `<option value="${esc(e.id)}" ${e.id === selectedId ? "selected" : ""}>${esc(e.name)}</option>`
+    ).join("");
+    const canAi = askAiAvailable();
+    const chips = ASK ? ASK.GROUPS.map(g => {
+      const topics = ASK.getTopics().filter(t => t.group === g.id);
+      if (!topics.length) return "";
+      return `
+        <div class="ask-group">
+          <div class="ask-group-label">${esc(g.label)}</div>
+          <div class="ask-chips">
+            ${topics.map(t => `<button type="button" class="ask-chip js-ask-topic" data-topic="${esc(t.id)}">${esc(t.label)}</button>`).join("")}
+          </div>
+        </div>
+      `;
+    }).join("") : "";
+
+    return `
+      <div class="ask-wrap">
+        <div class="ask-top">
+          <div class="form-group" style="margin:0; flex:1;">
+            <label for="askExerciseSelect" class="form-label" style="font-size:0.72rem;">Esercizio di riferimento</label>
+            <select id="askExerciseSelect" class="select-field" style="min-height:36px; padding:6px 8px; font-size:0.8rem;">
+              ${exOptions}
+            </select>
+          </div>
+          <span class="ask-mode-badge ${canAi ? "on" : ""}">${canAi ? "🤖 AI disponibile" : "📴 Solo offline"}</span>
+        </div>
+
+        <div id="askChatLog" class="ask-log" aria-live="polite"></div>
+
+        <div class="ask-input-row">
+          <input id="askInput" class="input-field" type="text" autocomplete="off" placeholder="Scrivi la tua domanda..." aria-label="Domanda per il coach" />
+          <button type="button" id="askSend" class="btn btn-secondary btn-sm">Cerca</button>
+          ${canAi ? `<button type="button" id="askAiSend" class="btn btn-primary btn-sm">🤖 AI</button>` : ""}
+        </div>
+
+        <div class="ask-groups">${chips}</div>
+
+        <div class="ask-privacy">
+          ${canAi
+            ? "Le domande libere con 🤖 AI inviano testo e riepilogo di scheda/storico al provider configurato. Le risposte pronte restano sempre offline. La chat non viene salvata nei backup."
+            : "Tutto offline: nessun dato lascia il telefono. Per le domande libere con AI serve una chiave configurata nel Personal Trainer."}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAskTopic(topicId) {
+    const ctx = buildAskContext(askExerciseId);
+    if (!ctx) return;
+    const topic = ASK.getTopics().find(t => t.id === topicId);
+    if (!topic) return;
+    askChat.push({ role: "user", text: topic.label });
+    askChat.push({ role: "assistant", text: ASK.answer(topicId, ctx) || "" });
+    renderAskChat();
+  }
+
+  async function sendAsk(useAi, forcedText) {
+    if (askBusy) return;
+    const input = document.getElementById("askInput");
+    const raw = forcedText != null ? forcedText : (input ? input.value : "");
+    const q = String(raw || "").trim();
+    if (!q) return;
+    if (input) input.value = "";
+    const ctx = buildAskContext(askExerciseId);
+    if (!ctx) {
+      showToast("Aggiungi prima un esercizio alla scheda attiva", "info");
+      return;
+    }
+
+    askChat.push({ role: "user", text: q });
+
+    if (!useAi) {
+      const found = ASK.search(q, ctx);
+      if (found) {
+        askChat.push({ role: "assistant", text: found.text });
+      } else {
+        const sugg = ASK.suggestions(q, 4).map(s => `• ${s.label}`).join("\n");
+        askChat.push({
+          role: "assistant",
+          text: `Non ho una risposta pronta per questa domanda offline. Prova una di queste:\n${sugg}${askAiAvailable() ? "\nOppure tocca 🤖 AI per una risposta libera." : ""}`
+        });
+      }
+      renderAskChat();
+      return;
+    }
+
+    askBusy = true;
+    const pendingIdx = askChat.length;
+    askChat.push({ role: "assistant", text: "⏳ Sto pensando..." });
+    renderAskChat();
+    const history = askChat.slice(0, Math.max(0, pendingIdx - 1)).filter(m => !m.pending).slice(-6);
+    try {
+      const answerText = await PT.askAi(q, ASK.buildAiContext(ctx), history);
+      askChat[pendingIdx].text = answerText;
+    } catch (err) {
+      const offline = ASK.search(q, ctx);
+      const msg = (err && err.message) ? err.message : "Errore di connessione.";
+      askChat[pendingIdx].text = `${msg}\n\n${offline ? "Nel frattempo, la risposta offline più vicina:\n" + offline.text : "Riprova o scegli una domanda pronta."}`;
+    } finally {
+      askBusy = false;
+      renderAskChat();
+    }
+  }
+
+  function openAskCoachModal(initialExId) {
+    if (!ASK) {
+      showToast("Modulo domande non disponibile", "danger");
+      return;
+    }
+    const routine = getAskRoutine();
+    if (!routine || !Array.isArray(routine.exercises) || !routine.exercises.length) {
+      showToast("Aggiungi prima un esercizio alla scheda attiva", "info");
+      return;
+    }
+    askChat = [];
+    askBusy = false;
+    let preferredId = initialExId;
+    if (!preferredId) {
+      try {
+        const draft = getOrCreateDraft(routine);
+        const target = findNextPendingTrainTarget(routine, draft);
+        if (target && target.type === "single") {
+          preferredId = target.collapseKey;
+        } else if (target && target.type === "superset") {
+          const first = routine.exercises.find(e => e.supersetGroupId === target.collapseKey);
+          if (first) preferredId = first.id;
+        }
+      } catch { /* si parte dal primo esercizio */ }
+    }
+    askExerciseId = (preferredId && routine.exercises.some(e => e.id === preferredId))
+      ? preferredId
+      : routine.exercises[0].id;
+
+    openModal({
+      title: "❓ Chiedi al coach",
+      bodyHtml: askBodyHtml(),
+      buttons: [{ label: "Chiudi", className: "btn-secondary" }]
+    });
+    renderAskChat();
+
+    const body = document.getElementById("modalBody");
+    const sel = document.getElementById("askExerciseSelect");
+    if (sel) {
+      sel.addEventListener("change", e => {
+        askExerciseId = e.target.value;
+        askChat = [];
+        renderAskChat();
+      });
+    }
+    body.querySelectorAll(".js-ask-topic").forEach(btn => {
+      btn.addEventListener("click", () => renderAskTopic(btn.dataset.topic));
+    });
+    const input = document.getElementById("askInput");
+    const sendBtn = document.getElementById("askSend");
+    if (sendBtn) sendBtn.addEventListener("click", () => sendAsk(false));
+    const aiBtn = document.getElementById("askAiSend");
+    if (aiBtn) aiBtn.addEventListener("click", () => sendAsk(true));
+    if (input) {
+      input.addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          sendAsk(false);
+        }
+      });
+    }
+  }
+
   function openQuickNoteModal(ex) {
     if (!ex) return;
     openModal({
@@ -2168,9 +2491,15 @@
     `;
   }
 
-  function renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts) {
+  function renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts, draftSets) {
     const advice = computeProgressionAdvice(ex, lastInfo, ctxOpts);
     const deload = advice ? advice.deload : detectDeloadNeed(ex);
+    const arr = Array.isArray(draftSets) ? draftSets : [];
+    const allActs = advice && Array.isArray(advice.actions) ? advice.actions : [];
+    const applyTypes = ["apply_sets", "apply_uniform", "apply_deload"];
+    const pendingActs = allActs.filter(a => coachActionChangesPendingSets(a, arr));
+    const hasApply = allActs.some(a => applyTypes.includes(a.type));
+    const showApplied = hasApply && !pendingActs.some(a => applyTypes.includes(a.type));
     let adviceHtml = "";
     if (advice) {
       const methodPill = advice.methodLabel
@@ -2187,33 +2516,38 @@
               </div>
               <div class="ex-advice-reason">${esc(advice.reason)}</div>
               ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
+              ${showApplied ? `<div class="ex-advice-applied">✓ Piano applicato · modifica un valore per rivedere il pulsante</div>` : ""}
             </div>
           </div>
-          ${renderCoachActionsHtml(ex.id, advice.actions, advice.reasoning, isLocked)}
+          ${renderCoachActionsHtml(ex.id, pendingActs, advice.reasoning, isLocked)}
         </div>
       `;
     }
     let deloadHtml = "";
     if (deload && !(advice && advice.isDeload)) {
-      const deloadAct = esc(JSON.stringify({
-        type: "apply_deload",
-        label: "Scarica",
-        payload: { weight: deload.deloadWeight, reps: deload.targetReps, reduceSets: Boolean(deload.reduceSets) }
-      }));
-      deloadHtml = `
-        <div class="ex-deload-box">
-          <div class="ex-advice-main">
-            <div class="ex-advice-head">🔋 Consiglio Scarico (Deload) → ${formatDec(deload.deloadWeight)} kg</div>
-            <div class="ex-advice-reason">${esc(deload.reason)}</div>
+      const deloadPayload = { weight: deload.deloadWeight, reps: deload.targetReps, reduceSets: Boolean(deload.reduceSets) };
+      const deloadPending = coachActionChangesPendingSets({ type: "apply_deload", payload: deloadPayload }, arr);
+      if (deloadPending) {
+        const deloadAct = esc(JSON.stringify({
+          type: "apply_deload",
+          label: "Scarica",
+          payload: deloadPayload
+        }));
+        deloadHtml = `
+          <div class="ex-deload-box">
+            <div class="ex-advice-main">
+              <div class="ex-advice-head">🔋 Consiglio Scarico (Deload) → ${formatDec(deload.deloadWeight)} kg</div>
+              <div class="ex-advice-reason">${esc(deload.reason)}</div>
+            </div>
+            <button type="button" class="btn-apply-advice js-coach-action"
+              data-ex-id="${esc(ex.id)}"
+              data-action="${deloadAct}"
+              ${isLocked ? "disabled" : ""}>
+              Scarica
+            </button>
           </div>
-          <button type="button" class="btn-apply-advice js-coach-action"
-            data-ex-id="${esc(ex.id)}"
-            data-action="${deloadAct}"
-            ${isLocked ? "disabled" : ""}>
-            Scarica
-          </button>
-        </div>
-      `;
+        `;
+      }
     }
     return adviceHtml + deloadHtml;
   }
@@ -2231,7 +2565,7 @@
     }
     const lastInfo = getLastExerciseSummary(ex);
     if (!lastInfo || !lastInfo.bestSet) return "";
-    return renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts);
+    return renderSetupAdviceHtml(ex, lastInfo, isLocked, ctxOpts, arr);
   }
 
   function renderLastSummaryHtml(ex, isLocked, ctxOpts) {
@@ -2265,7 +2599,7 @@
     const pending = working.filter(s => !s.done);
     if (!pending.length) return false;
     const payload = action.payload || {};
-    if (action.type === "apply_uniform") {
+    if (action.type === "apply_uniform" || action.type === "apply_deload") {
       const sameW = payload.weight == null || payload.weight === "" ||
         pending.every(s => Math.abs(S.parseNum(s.weight) - S.parseNum(payload.weight)) < 0.001);
       const sameR = payload.reps == null || payload.reps === "" ||
@@ -3000,10 +3334,8 @@
         volMini.textContent = vol > 0 ? `Vol: ${formatInt(vol)} kg` : "";
         T.setActiveRoutineContext(routine.id);
         persist();
-        if (s.done) {
-          updateDashboardMetricsDOM(routine, draft);
-          updateLiveExerciseAdviceDOM(routine, draft, exId);
-        }
+        updateDashboardMetricsDOM(routine, draft);
+        updateLiveExerciseAdviceDOM(routine, draft, exId);
       }
 
       if (wupBtn) {
@@ -7651,6 +7983,17 @@
     if (jumpNextBtn) {
       jumpNextBtn.addEventListener("click", jumpToNextPendingExercise);
     }
+
+    const askBtn = document.getElementById("btnOpenAskCoach");
+    if (askBtn) askBtn.addEventListener("click", () => openAskCoachModal());
+    const askBtnManage = document.getElementById("btnOpenAskCoachManage");
+    if (askBtnManage) askBtnManage.addEventListener("click", () => openAskCoachModal());
+
+    global.addEventListener("scroll", () => {
+      if (jumpNextFabRaf) return;
+      const run = () => { jumpNextFabRaf = 0; syncJumpNextFabVisibility(); };
+      jumpNextFabRaf = global.requestAnimationFrame ? global.requestAnimationFrame(run) : (run(), 1);
+    }, { passive: true });
 
     document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
     document.getElementById("modalBackdrop").addEventListener("click", e => {

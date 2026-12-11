@@ -1106,6 +1106,102 @@
     }
   }
 
+  async function askAi(question, contextText, history) {
+    const cfg = loadAiConfig();
+    if (!cfg.apiKey) {
+      throw new Error("Nessuna chiave API configurata: usa le risposte offline o salva una chiave nel Personal Trainer.");
+    }
+    const q = String(question || "").trim();
+    if (!q) throw new Error("Scrivi una domanda.");
+    if (typeof fetch !== "function") {
+      throw new Error("Connessione non disponibile in questo ambiente.");
+    }
+
+    const systemText = [
+      "Sei il coach di GymTracker ABC. Rispondi in italiano, in modo concreto e prudente, massimo 180 parole.",
+      "Usa solo i dati del contesto fornito: se un dato manca, dillo invece di inventarlo.",
+      "Non formulare diagnosi mediche: in caso di dolore o infortunio consiglia di fermarsi e rivolgersi a un professionista sanitario.",
+      "Non ripetere il contesto e non usare markdown complesso: testo semplice, eventualmente con brevi elenchi.",
+      contextText ? "CONTESTO:\n" + contextText : ""
+    ].filter(Boolean).join("\n\n");
+
+    const turns = (Array.isArray(history) ? history : [])
+      .filter(h => h && (h.role === "user" || h.role === "assistant") && String(h.text || "").trim())
+      .slice(-6)
+      .map(h => ({ role: h.role, text: String(h.text).trim() }));
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 30000) : null;
+
+    try {
+      if (cfg.provider === "gemini") {
+        const model = encodeURIComponent(cfg.model || "gemini-2.5-flash");
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const contents = turns.map(h => ({
+          role: h.role === "assistant" ? "model" : "user",
+          parts: [{ text: h.text }]
+        }));
+        contents.push({ role: "user", parts: [{ text: q }] });
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cfg.apiKey
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemText }] },
+            contents,
+            generationConfig: { temperature: 0.4, maxOutputTokens: 800 }
+          }),
+          signal: controller ? controller.signal : undefined
+        });
+        if (!resp.ok) {
+          throw new Error(`Errore API Gemini (HTTP ${resp.status}). Verifica chiave, modello o quota.`);
+        }
+        const json = await resp.json();
+        const text = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts
+          ? json.candidates[0].content.parts.map(p => p.text || "").join("\n").trim()
+          : "";
+        if (!text) throw new Error("L'AI non ha restituito testo. Riprova o usa le risposte offline.");
+        return text;
+      }
+
+      const url = cfg.endpoint || "https://api.openai.com/v1/chat/completions";
+      const messages = [{ role: "system", content: systemText }]
+        .concat(turns.map(h => ({ role: h.role, content: h.text })))
+        .concat([{ role: "user", content: q }]);
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model: cfg.model || "gpt-4o-mini",
+          temperature: 0.4,
+          messages
+        }),
+        signal: controller ? controller.signal : undefined
+      });
+      if (!resp.ok) {
+        throw new Error(`Errore API esterna (HTTP ${resp.status}). Verifica endpoint, chiave o modello.`);
+      }
+      const json = await resp.json();
+      const text = json && json.choices && json.choices[0] && json.choices[0].message
+        ? String(json.choices[0].message.content || "").trim()
+        : "";
+      if (!text) throw new Error("L'AI non ha restituito testo. Riprova o usa le risposte offline.");
+      return text;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("Timeout richiesta AI (30s): riprova o usa le risposte offline.");
+      }
+      throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
   global.GymTrainer = {
     OBJECTIVES,
     EQUIPMENT_PROFILES,
@@ -1121,6 +1217,7 @@
     clearAiApiKey,
     buildAiPrompt,
     parseAiProgramResponse,
-    generateWithExternalAi
+    generateWithExternalAi,
+    askAi
   };
 })(window);
