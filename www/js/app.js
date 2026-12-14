@@ -9,7 +9,7 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "2026-12-14.1";
+  const APP_BUILD = "2026-12-14.2";
 
   let state = null;
   let currentTab = "train";
@@ -1202,10 +1202,9 @@
         const rawEx = grp.item;
         const ex = getEffectiveExercise(rawEx, draft);
         const setsData = (draft && draft.exercises && draft.exercises[rawEx.id]) || [];
-        const isLocked = isExerciseLocked(draft, rawEx.id);
-        const isSkipped = isExerciseSkipped(draft, rawEx.id);
+        const isSettled = isExerciseSettled(draft, rawEx.id);
         const allDone = setsData.length > 0 && setsData.every(s => s.done);
-        if (!isSkipped && !isLocked && !allDone) {
+        if (!isSettled && !allDone) {
           const doneCount = setsData.filter(s => s.done && !s.warmup).length;
           pending.push({
             type: "single",
@@ -1222,10 +1221,10 @@
         const ex2 = getEffectiveExercise(rawEx2, draft);
         const setsA = (draft && draft.exercises && draft.exercises[rawEx1.id]) || [];
         const setsB = (draft && draft.exercises && draft.exercises[rawEx2.id]) || [];
-        const isSsLocked = isExerciseLocked(draft, rawEx1.id) && isExerciseLocked(draft, rawEx2.id);
-        const isSsSkipped = isExerciseSkipped(draft, rawEx1.id) && isExerciseSkipped(draft, rawEx2.id);
+        const anySsSkipped = isExerciseSkipped(draft, rawEx1.id) || isExerciseSkipped(draft, rawEx2.id);
+        const allSsLocked = isExerciseLocked(draft, rawEx1.id) && isExerciseLocked(draft, rawEx2.id);
         const allSsDone = setsA.length > 0 && setsB.length > 0 && setsA.every(s => s.done) && setsB.every(s => s.done);
-        if (!isSsSkipped && !isSsLocked && !allSsDone) {
+        if (!anySsSkipped && !allSsLocked && !allSsDone) {
           const anyDone = setsA.some(s => s.done) || setsB.some(s => s.done);
           pending.push({
             type: "superset",
@@ -1380,11 +1379,21 @@
         ? [{ sets: lastInfo.sets, dateISO: new Date().toISOString() }].concat(getRecentExerciseHistory(ex, 4))
         : getRecentExerciseHistory(ex, 5));
 
+    const includeIndirect = !state || !state.prefs || state.prefs.includeIndirectVolume !== false;
     let weeklyMuscleInfo = o.weeklyMuscleInfo || null;
     if (!weeklyMuscleInfo && C && typeof C.computeWeeklyMuscleVolume === "function" && state) {
-      const volMap = C.computeWeeklyMuscleVolume(state.history || [], state.prefs ? state.prefs.includeIndirectVolume !== false : true);
+      const volMap = C.computeWeeklyMuscleVolume(state.history || [], includeIndirect);
       const mg = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
       weeklyMuscleInfo = volMap[mg] || null;
+    }
+
+    // Media scorrevole di 28 giorni normalizzata a settimana: serve come
+    // secondo segnale per distinguere un picco/calo isolato dal trend reale.
+    let monthlyMuscleInfo = o.monthlyMuscleInfo || null;
+    if (!monthlyMuscleInfo && C && typeof C.computeRollingMuscleVolume === "function" && state) {
+      const volMap = C.computeRollingMuscleVolume(state.history || [], includeIndirect, 28);
+      const mg = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
+      monthlyMuscleInfo = volMap[mg] || null;
     }
 
     if (C && typeof C.evaluateExercise === "function") {
@@ -1396,6 +1405,7 @@
         plannedSets: o.plannedSets || ex.sets,
         sessionMuscleSets: o.sessionMuscleSets || (parseInt(ex.sets, 10) || 3),
         weeklyMuscleInfo,
+        monthlyMuscleInfo,
         isSuperset: Boolean(o.isSuperset || ex.supersetGroupId),
         isLiveEstimate: Boolean(o.isLiveEstimate),
         prefs: (state && state.prefs) || S.getDefaultPrefs()
@@ -1829,6 +1839,11 @@
     return Boolean(draft && draft.skipped && draft.skipped[exId]);
   }
 
+  // Saltato o bloccato: per il "Riprendi" l'esercizio è chiuso e non va riaperto.
+  function isExerciseSettled(draft, exId) {
+    return isExerciseLocked(draft, exId) || isExerciseSkipped(draft, exId);
+  }
+
   function areAllRoutineExercisesSettled(routine, draft) {
     if (!routine || !Array.isArray(routine.exercises) || routine.exercises.length === 0) return false;
     let lockedCount = 0;
@@ -1954,6 +1969,25 @@
       if (info) weekly = { sets: info.total, landmarks: info.landmarks };
     }
 
+    let monthly = null;
+    if (C && typeof C.computeRollingMuscleVolume === "function") {
+      const map = C.computeRollingMuscleVolume(state.history || [], state.prefs.includeIndirectVolume !== false, 28);
+      const info = map[muscleGroup];
+      if (info) {
+        monthly = {
+          sets: info.weeklyAvg,
+          total: info.total,
+          sessions: info.sessions,
+          weeks: info.weeks,
+          reliable: info.reliable,
+          zone: info.zone,
+          windowDays: info.windowDays,
+          coverageDays: info.coverageDays,
+          landmarks: info.landmarks
+        };
+      }
+    }
+
     let method = null;
     if (advice && advice.methodId && S.TRAINING_METHODS[advice.methodId]) {
       method = S.TRAINING_METHODS[advice.methodId];
@@ -1989,6 +2023,7 @@
       recent,
       advice,
       weekly,
+      monthly,
       method,
       alternatives,
       prefs: state.prefs,
@@ -5409,13 +5444,14 @@
       prevLabel = "sett. prec.";
       headingTitle = "Volume Settimanale";
     } else if (weeklyScope === "month") {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const startOfPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-      cutoffMs = startOfMonth.getTime();
+      // Finestra scorrevole di 28 giorni: non coincide con il mese di calendario,
+      // ma è confrontabile con i landmarks settimanali (media = totale / 4).
+      const spanMs = 28 * 86400000;
+      cutoffMs = now.getTime() - spanMs;
       prevEndMs = cutoffMs;
-      prevStartMs = startOfPrevMonth.getTime();
-      prevLabel = "mese prec.";
-      headingTitle = "Volume Mensile";
+      prevStartMs = cutoffMs - spanMs;
+      prevLabel = "28 gg prec.";
+      headingTitle = "Volume 28 giorni";
     } else if (weeklyScope === "year") {
       const startOfYear = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
       cutoffMs = startOfYear.getTime();
@@ -5483,29 +5519,40 @@
     const maxSets = rows.length ? Math.max(...rows.map(r => r[1].sets)) : 1;
 
     const includeInd = state.prefs.includeIndirectVolume !== false;
-    const weeklyLandmarksMap = (weeklyScope === "week" && C && typeof C.computeWeeklyMuscleVolume === "function")
-      ? C.computeWeeklyMuscleVolume(state.history, includeInd, cutoffMs)
-      : null;
+    const isRollingMonth = weeklyScope === "month";
+    let volumeMap = null;
+    if (C && typeof C.computeWeeklyMuscleVolume === "function") {
+      if (weeklyScope === "week") {
+        volumeMap = C.computeWeeklyMuscleVolume(state.history, includeInd, cutoffMs);
+      } else if (isRollingMonth && typeof C.computeRollingMuscleVolume === "function") {
+        volumeMap = C.computeRollingMuscleVolume(state.history, includeInd, 28, now.getTime());
+      }
+    }
 
-    let displayRows = rows.map(([mg, data]) => ({
-      mg,
-      sets: data.sets,
-      effSets: weeklyLandmarksMap && weeklyLandmarksMap[mg] ? weeklyLandmarksMap[mg].total : data.sets,
-      indirect: weeklyLandmarksMap && weeklyLandmarksMap[mg] ? weeklyLandmarksMap[mg].indirect : 0,
-      volume: data.volume,
-      landmarkInfo: weeklyLandmarksMap ? weeklyLandmarksMap[mg] : null
-    }));
+    let displayRows = rows.map(([mg, data]) => {
+      const info = volumeMap ? volumeMap[mg] : null;
+      return {
+        mg,
+        sets: data.sets,
+        effSets: info ? (isRollingMonth ? info.weeklyAvg : info.total) : data.sets,
+        indirect: info ? (isRollingMonth ? info.weeklyIndirect : info.indirect) : 0,
+        volume: data.volume,
+        landmarkInfo: info || null,
+        reliable: info ? info.reliable !== false : true
+      };
+    });
 
-    if (weeklyLandmarksMap && includeInd) {
-      Object.values(weeklyLandmarksMap).forEach(entry => {
+    if (volumeMap && includeInd) {
+      Object.values(volumeMap).forEach(entry => {
         if (entry.total > 0 && !displayRows.some(r => r.mg === entry.muscleGroup)) {
           displayRows.push({
             mg: entry.muscleGroup,
             sets: entry.direct,
-            effSets: entry.total,
-            indirect: entry.indirect,
+            effSets: isRollingMonth ? entry.weeklyAvg : entry.total,
+            indirect: isRollingMonth ? entry.weeklyIndirect : entry.indirect,
             volume: entry.volumeKg,
-            landmarkInfo: entry
+            landmarkInfo: entry,
+            reliable: entry.reliable !== false
           });
         }
       });
@@ -5518,11 +5565,15 @@
         <div class="weekly-head" style="flex-wrap:wrap;">
           <div>
             <h2 class="section-heading" style="margin:0;">${headingTitle}</h2>
-            <p class="section-subtitle" style="margin:2px 0 0;">${weeklyScope === "week" ? "Con zone scientifiche MEV / MAV / MRV per gruppo muscolare." : "Ogni esercizio (anche in superserie) è conteggiato separatamente."}</p>
+            <p class="section-subtitle" style="margin:2px 0 0;">${weeklyScope === "week"
+              ? "Con zone scientifiche MEV / MAV / MRV per gruppo muscolare."
+              : (isRollingMonth
+                ? "Media settimanale su una finestra scorrevole di 28 giorni, con zone MEV / MAV / MRV."
+                : "Ogni esercizio (anche in superserie) è conteggiato separatamente.")}</p>
           </div>
           <div class="stimulus-switch">
             <button type="button" class="stim-btn ${weeklyScope === "week" ? "active-iper" : ""} js-week-scope" data-scope="week">Sett.</button>
-            <button type="button" class="stim-btn ${weeklyScope === "month" ? "active-iper" : ""} js-week-scope" data-scope="month">Mese</button>
+            <button type="button" class="stim-btn ${weeklyScope === "month" ? "active-iper" : ""} js-week-scope" data-scope="month">28 gg</button>
             <button type="button" class="stim-btn ${weeklyScope === "year" ? "active-iper" : ""} js-week-scope" data-scope="year">Anno</button>
             <button type="button" class="stim-btn ${weeklyScope === "all" ? "active-iper" : ""} js-week-scope" data-scope="all">Tutto</button>
           </div>
@@ -5562,14 +5613,21 @@
               const pct = Math.max(8, Math.round((item.effSets / maxEffSets) * 100));
               let zoneBadge = "";
               if (item.landmarkInfo) {
-                const z = item.landmarkInfo.zone;
-                const zCls = z === "below_mev" ? "is-mev" : (z === "high_mrv" ? "is-mrv" : "is-mav");
-                const zTxt = z === "below_mev" ? "Sotto MEV" : (z === "high_mrv" ? "Alto MRV" : "Ottimale MAV");
-                zoneBadge = `<span class="vol-landmark-badge ${zCls}">${zTxt}</span>`;
+                if (isRollingMonth && item.landmarkInfo.reliable === false) {
+                  zoneBadge = `<span class="vol-landmark-badge is-mev">Dati in raccolta</span>`;
+                } else {
+                  const z = item.landmarkInfo.zone;
+                  const zCls = z === "below_mev" ? "is-mev" : (z === "high_mrv" ? "is-mrv" : "is-mav");
+                  const zTxt = z === "below_mev" ? "Sotto MEV" : (z === "high_mrv" ? "Alto MRV" : "Ottimale MAV");
+                  zoneBadge = `<span class="vol-landmark-badge ${zCls}">${zTxt}</span>`;
+                }
               }
-              const setsLabel = (weeklyScope === "week" && includeInd && item.indirect > 0)
-                ? `${formatDec(item.effSets)} eff. (${item.sets}d+${formatDec(item.indirect)}i)`
-                : `${item.sets} serie`;
+              let setsLabel = `${item.sets} serie`;
+              if (isRollingMonth) {
+                setsLabel = `~${formatDec(item.effSets)} serie/sett. · ${item.sets} in 28 gg`;
+              } else if (weeklyScope === "week" && includeInd && item.indirect > 0) {
+                setsLabel = `${formatDec(item.effSets)} eff. (${item.sets}d+${formatDec(item.indirect)}i)`;
+              }
               return `
                 <div class="muscle-bar-item">
                   <div class="muscle-bar-top">

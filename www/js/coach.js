@@ -59,31 +59,48 @@
     return d.getTime();
   }
 
+  function classifyVolumeZone(total, landmarks) {
+    const lm = landmarks || { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 };
+    if (total >= lm.mrv) return "high_mrv";
+    if (total >= lm.mev) return "optimal_mav";
+    return "below_mev";
+  }
+
+  function createVolumeEntry(muscleGroup) {
+    const lm = (S.WEEKLY_VOLUME_LANDMARKS && S.WEEKLY_VOLUME_LANDMARKS[muscleGroup]) ||
+      { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 };
+    return {
+      muscleGroup,
+      direct: 0,
+      indirect: 0,
+      total: 0,
+      volumeKg: 0,
+      sessions: 0,
+      weekKeys: {},
+      landmarks: lm,
+      zone: "below_mev"
+    };
+  }
+
   /**
-   * Calcola il volume settimanale per gruppo muscolare (serie dirette + 0.5 indirette opzionali)
-   * e classifica ogni muscolo rispetto ai landmarks MEV / MAV / MRV.
+   * Calcola il volume per gruppo muscolare (serie dirette + 0.5 indirette opzionali)
+   * in una finestra temporale arbitraria. La finestra chiusa permette di usare
+   * sia la settimana di calendario sia una media scorrevole di 28 giorni.
    */
-  function computeWeeklyMuscleVolume(history, includeIndirect, sinceMs) {
-    const cutoff = typeof sinceMs === "number" ? sinceMs : getStartOfCurrentWeekMs();
+  function computeMuscleVolume(history, includeIndirect, fromMs, toMs) {
+    const cutoff = typeof fromMs === "number" ? fromMs : 0;
+    const until = typeof toMs === "number" ? toMs : Infinity;
     const useInd = includeIndirect !== false;
     const map = {};
 
     (S.MUSCLE_GROUPS || []).forEach(mg => {
-      const lm = (S.WEEKLY_VOLUME_LANDMARKS && S.WEEKLY_VOLUME_LANDMARKS[mg]) || { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 };
-      map[mg] = {
-        muscleGroup: mg,
-        direct: 0,
-        indirect: 0,
-        total: 0,
-        volumeKg: 0,
-        landmarks: lm,
-        zone: "below_mev"
-      };
+      map[mg] = createVolumeEntry(mg);
     });
 
     (history || []).forEach(sess => {
       const t = new Date(sess.dateISO).getTime();
-      if (isNaN(t) || t < cutoff) return;
+      if (isNaN(t) || t < cutoff || t > until) return;
+      const seenGroups = new Set();
       (sess.exercises || []).forEach(ex => {
         const mg = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
         const workingSets = (ex.sets || []).filter(s => !s.warmup && Math.round(S.parseNum(s.reps)) > 0);
@@ -91,16 +108,11 @@
         const count = workingSets.length;
         const vol = workingSets.reduce((acc, s) => acc + S.parseNum(s.weight) * Math.round(S.parseNum(s.reps)), 0);
 
-        if (!map[mg]) {
-          map[mg] = {
-            muscleGroup: mg,
-            direct: 0,
-            indirect: 0,
-            total: 0,
-            volumeKg: 0,
-            landmarks: { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 },
-            zone: "below_mev"
-          };
+        if (!map[mg]) map[mg] = createVolumeEntry(mg);
+        if (!seenGroups.has(mg)) {
+          seenGroups.add(mg);
+          map[mg].sessions += 1;
+          map[mg].weekKeys[getStartOfCurrentWeekMs(t)] = true;
         }
         map[mg].direct += count;
         map[mg].volumeKg += vol;
@@ -119,14 +131,56 @@
     Object.keys(map).forEach(mg => {
       const entry = map[mg];
       entry.total = Math.round((entry.direct + (useInd ? entry.indirect : 0)) * 10) / 10;
-      const lm = entry.landmarks;
-      if (entry.total >= lm.mrv) {
-        entry.zone = "high_mrv";
-      } else if (entry.total >= lm.mev) {
-        entry.zone = "optimal_mav";
-      } else {
-        entry.zone = "below_mev";
-      }
+      entry.zone = classifyVolumeZone(entry.total, entry.landmarks);
+      entry.weeks = Object.keys(entry.weekKeys).length;
+      delete entry.weekKeys;
+    });
+
+    return map;
+  }
+
+  /**
+   * Volume della settimana di calendario (compatibilità con la UI Progressi).
+   */
+  function computeWeeklyMuscleVolume(history, includeIndirect, sinceMs) {
+    const cutoff = typeof sinceMs === "number" ? sinceMs : getStartOfCurrentWeekMs();
+    return computeMuscleVolume(history, includeIndirect, cutoff, undefined);
+  }
+
+  /**
+   * Volume su finestra scorrevole, normalizzato a media settimanale.
+   * `days = 28` è la finestra "mensile": il totale viene diviso per 4,
+   * così resta confrontabile con i landmarks MEV/MAV/MRV settimanali.
+   * `reliable` richiede almeno 3 sedute distribuite su 3 settimane diverse.
+   */
+  function computeRollingMuscleVolume(history, includeIndirect, days, nowMs) {
+    const span = Math.max(1, parseInt(days, 10) || 28);
+    const endMs = typeof nowMs === "number" ? nowMs : Date.now();
+    const fromMs = endMs - span * 86400000;
+    const map = computeMuscleVolume(history, includeIndirect, fromMs, endMs);
+    const weeks = span / 7;
+
+    let earliestMs = null;
+    (history || []).forEach(sess => {
+      const t = new Date(sess.dateISO).getTime();
+      if (isNaN(t) || t > endMs) return;
+      if (earliestMs === null || t < earliestMs) earliestMs = t;
+    });
+    const coverageDays = earliestMs === null
+      ? 0
+      : Math.max(0, Math.min(span, (endMs - earliestMs) / 86400000));
+    const minSessions = span >= 21 ? 3 : 1;
+    const minWeeks = span >= 21 ? 3 : 1;
+
+    Object.keys(map).forEach(mg => {
+      const entry = map[mg];
+      entry.windowDays = span;
+      entry.coverageDays = Math.round(coverageDays * 10) / 10;
+      entry.weeklyAvg = Math.round((entry.total / weeks) * 10) / 10;
+      entry.weeklyDirect = Math.round((entry.direct / weeks) * 10) / 10;
+      entry.weeklyIndirect = Math.round((entry.indirect / weeks) * 10) / 10;
+      entry.zone = classifyVolumeZone(entry.weeklyAvg, entry.landmarks);
+      entry.reliable = entry.sessions >= minSessions && entry.weeks >= minWeeks;
     });
 
     return map;
@@ -413,6 +467,7 @@
       restIssue,
       sessionMuscleSets: Math.max(plannedSets, parseInt(ctx.sessionMuscleSets, 10) || plannedSets),
       weeklyMuscleInfo: ctx.weeklyMuscleInfo || null,
+      monthlyMuscleInfo: ctx.monthlyMuscleInfo || null,
       isLiveEstimate: Boolean(ctx.isLiveEstimate)
     };
   }
@@ -479,16 +534,27 @@
       };
     }
 
-    // Trigger 3: stallo 3+ sedute mentre il muscolo è in zona alta/MRV
-    if (
-      facts.stagnationSessions >= 3 &&
-      facts.weeklyMuscleInfo &&
-      facts.weeklyMuscleInfo.zone === "high_mrv"
-    ) {
+    // Trigger 3: stallo 3+ sedute con volume alto.
+    // La finestra di 28 giorni evita che un picco isolato della settimana
+    // di calendario faccia scattare uno scarico.
+    const wInfo = facts.weeklyMuscleInfo;
+    const mInfo = facts.monthlyMuscleInfo;
+    const monthlyReliable = Boolean(mInfo && mInfo.reliable);
+    const monthlyHigh = monthlyReliable && (mInfo.zone === "high_mrv" || mInfo.weeklyAvg >= mInfo.landmarks.mavHigh);
+    const acuteHigh = Boolean(wInfo && wInfo.zone === "high_mrv");
+    // Con almeno 3 settimane di storico decide la media mensile: un picco
+    // isolato della settimana di calendario non basta per lo scarico.
+    const volumeHighSignal = monthlyReliable ? monthlyHigh : acuteHigh;
+    if (facts.stagnationSessions >= 3 && volumeHighSignal) {
+      const volParts = [];
+      if (monthlyHigh) volParts.push(`media 4 settimane ${formatDec(mInfo.weeklyAvg)} serie/sett.`);
+      if (wInfo && (acuteHigh || !monthlyHigh)) volParts.push(`volume settimanale ${formatDec(wInfo.total)} serie`);
+      const volTxt = volParts.join(" e ");
+      const muscle = (mInfo && mInfo.muscleGroup) || (wInfo && wInfo.muscleGroup) || "il gruppo muscolare";
       return {
-        reason: `Stallo da ${facts.stagnationSessions} sedute con volume settimanale alto (${formatDec(facts.weeklyMuscleInfo.total)} serie su ${facts.weeklyMuscleInfo.muscleGroup}): settimana di scarico consigliata.`,
-        reasonSimple: `Sono ${facts.stagnationSessions} sedute che il peso non sale e stai facendo molte serie per ${facts.weeklyMuscleInfo.muscleGroup}. Una settimana più leggera ti aiuta a sbloccarti.`,
-        reasonAdvanced: `Stallo ${facts.stagnationSessions} sedute + volume settimanale ${formatDec(facts.weeklyMuscleInfo.total)} set su ${facts.weeklyMuscleInfo.muscleGroup} in zona alta → deload 1 settimana.`,
+        reason: `Stallo da ${facts.stagnationSessions} sedute con ${volTxt} su ${muscle}: settimana di scarico consigliata.`,
+        reasonSimple: `Sono ${facts.stagnationSessions} sedute che il peso non sale e il volume per ${muscle} è alto${monthlyReliable ? " anche guardando le ultime 4 settimane" : ""}. Una settimana più leggera ti aiuta a sbloccarti.`,
+        reasonAdvanced: `Stallo ${facts.stagnationSessions} sedute + ${volTxt} su ${muscle} → deload 1 settimana.`,
         deloadWeight,
         targetReps: facts.range.min,
         reduceSets: true
@@ -511,9 +577,16 @@
     // Cap anti junk-volume in singola seduta (5-8 serie per gruppo muscolare)
     if (facts.sessionMuscleSets >= 8) return null;
 
-    // Margine settimanale sotto MAV alto / MRV
+    // Margine settimanale e medio: il breve termine non basta, serve che
+    // anche la media delle ultime 4 settimane non sia già alta.
     const wInfo = facts.weeklyMuscleInfo;
+    const mInfo = facts.monthlyMuscleInfo;
+    const monthlyReliable = Boolean(mInfo && mInfo.reliable);
+    const monthlyNearHigh = monthlyReliable && (mInfo.zone === "high_mrv" || mInfo.weeklyAvg >= mInfo.landmarks.mavHigh);
     if (wInfo && (wInfo.zone === "high_mrv" || wInfo.total >= wInfo.landmarks.mavHigh)) {
+      return null;
+    }
+    if (monthlyNearHigh) {
       return null;
     }
 
@@ -524,19 +597,27 @@
     if (facts.cleanSessionsCount < 2) return null;
 
     const nextSets = facts.plannedSets + 1;
-    const isLowWeeklyVol = wInfo && (wInfo.zone === "below_mev" || wInfo.total < wInfo.landmarks.mavLow);
+    const isLowWeeklyVol = Boolean(wInfo && (wInfo.zone === "below_mev" || wInfo.total < wInfo.landmarks.mavLow));
+    const isLowMonthlyVol = Boolean(monthlyReliable && (mInfo.zone === "below_mev" || mInfo.weeklyAvg < mInfo.landmarks.mavLow));
     const isSteepJumpBridge = facts.hitTopOnAll && facts.stepJumpPct > 10;
     const isPlateauBridge = facts.stagnationSessions >= 2;
 
-    if (!isLowWeeklyVol && !isSteepJumpBridge && !isPlateauBridge) return null;
+    if (!isLowWeeklyVol && !isLowMonthlyVol && !isSteepJumpBridge && !isPlateauBridge) return null;
 
     let reason;
     let reasonSimple;
     let reasonAdvanced;
-    if (isLowWeeklyVol) {
-      reason = `${facts.plannedSets} serie chiuse bene per ${facts.cleanSessionsCount} sedute (calo ${facts.repDropOffPct}%) e volume settimanale su ${wInfo.muscleGroup} ancora basso (${formatDec(wInfo.total)}/${wInfo.landmarks.mavLow}–${wInfo.landmarks.mavHigh} serie): ha senso passare a ${nextSets} serie.`;
-      reasonSimple = `Da ${facts.cleanSessionsCount} sedute chiudi bene le serie previste, ma per ${wInfo.muscleGroup} fai ancora poche serie rispetto a quelle consigliate. Aggiungere una serie ti aiuta a crescere.`;
-      reasonAdvanced = `${facts.plannedSets} set chiusi per ${facts.cleanSessionsCount} sedute (drop-off ${facts.repDropOffPct}%) con volume ${wInfo.muscleGroup} sotto MAV (${formatDec(wInfo.total)}/${wInfo.landmarks.mavLow}–${wInfo.landmarks.mavHigh}) → ${nextSets} set.`;
+    if (isLowWeeklyVol || isLowMonthlyVol) {
+      const volBits = [];
+      if (isLowWeeklyVol) volBits.push(`volume settimanale ${formatDec(wInfo.total)} serie`);
+      if (isLowMonthlyVol) volBits.push(`media 4 settimane ${formatDec(mInfo.weeklyAvg)} serie/sett.`);
+      const volTxt = volBits.join(" e ");
+      const muscle = (mInfo && mInfo.muscleGroup) || (wInfo && wInfo.muscleGroup) || "il gruppo muscolare";
+      const lowTarget = (mInfo && mInfo.landmarks.mavLow) || (wInfo && wInfo.landmarks.mavLow) || 10;
+      const highTarget = (mInfo && mInfo.landmarks.mavHigh) || (wInfo && wInfo.landmarks.mavHigh) || 16;
+      reason = `${facts.plannedSets} serie chiuse bene per ${facts.cleanSessionsCount} sedute (calo ${facts.repDropOffPct}%) e ${volTxt} su ${muscle} ancora sotto il range (${lowTarget}–${highTarget} serie): ha senso passare a ${nextSets} serie.`;
+      reasonSimple = `Da ${facts.cleanSessionsCount} sedute chiudi bene le serie previste, ma per ${muscle} fai ancora poche serie rispetto a quelle consigliate. Aggiungere una serie ti aiuta a crescere.`;
+      reasonAdvanced = `${facts.plannedSets} set chiusi per ${facts.cleanSessionsCount} sedute (drop-off ${facts.repDropOffPct}%) con ${volTxt} su ${muscle} sotto MAV (${lowTarget}–${highTarget}) → ${nextSets} set.`;
     } else if (isSteepJumpBridge) {
       reason = `Il salto di carico (+${formatDec(facts.adviceStep)} kg = +${facts.stepJumpPct}%) è ampio e chiudi ${facts.plannedSets} serie pulite (calo ${facts.repDropOffPct}%): passare a ${nextSets} serie consolida il volume (+${Math.round((1 / facts.plannedSets) * 100)}%) prima del salto.`;
       reasonSimple = `Il prossimo aumento di peso è bello grande, ma chiudi bene le serie che fai. Aggiungerne una ti dà più margine prima di alzare ancora il carico.`;
@@ -765,6 +846,17 @@
         simple: `Questa settimana hai fatto circa ${formatDec(w.total)} serie per ${w.muscleGroup}, di cui ${w.direct} direttamente. La zona consigliata va da ${w.landmarks.mavLow} a ${w.landmarks.mavHigh} serie: sei ${zSimple}.`,
         standard: `${formatDec(w.total)} serie effettive (${w.direct} dir.${w.indirect > 0 ? " + " + formatDec(w.indirect) + " ind." : ""}) · Zona: ${zLbl} (target ${w.landmarks.mavLow}–${w.landmarks.mavHigh}).`,
         advanced: `${formatDec(w.total)} set eff. (${w.direct} dir.${w.indirect > 0 ? ` + ${formatDec(w.indirect)} ind.` : ""}) · ${zLbl} · MAV ${w.landmarks.mavLow}–${w.landmarks.mavHigh}.`
+      }));
+    }
+    if (facts.monthlyMuscleInfo && (facts.monthlyMuscleInfo.total > 0 || facts.monthlyMuscleInfo.sessions > 0)) {
+      const m = facts.monthlyMuscleInfo;
+      const zLbl = m.zone === "below_mev" ? "Sotto MEV" : (m.zone === "high_mrv" ? "Alto / MRV" : "Ottimale MAV");
+      const zSimple = m.zone === "below_mev" ? "sotto il minimo consigliato" : (m.zone === "high_mrv" ? "sopra il massimo consigliato" : "nel range giusto");
+      const reliabilityTxt = m.reliable ? "" : " (dati ancora in raccolta)";
+      reasoning.push(reasonStep("📈", `Volume medio 4 settimane ${m.muscleGroup}`, {
+        simple: `Nelle ultime 4 settimane hai fatto in media circa ${formatDec(m.weeklyAvg)} serie a settimana per ${m.muscleGroup}${reliabilityTxt}. La zona consigliata va da ${m.landmarks.mavLow} a ${m.landmarks.mavHigh} serie: sei ${zSimple}.`,
+        standard: `Media ${formatDec(m.weeklyAvg)} serie/sett. (${formatDec(m.total)} set in ${m.windowDays} giorni · ${m.sessions} sedute)${reliabilityTxt} · Zona: ${zLbl} (target ${m.landmarks.mavLow}–${m.landmarks.mavHigh}).`,
+        advanced: `28d: ${formatDec(m.total)} set → ${formatDec(m.weeklyAvg)} set/wk (${m.sessions} sedute / ${m.weeks} settimane)${m.reliable ? "" : " · unreliable"} · ${zLbl} · MAV ${m.landmarks.mavLow}–${m.landmarks.mavHigh}.`
       }));
     }
 
@@ -1731,7 +1823,9 @@
   global.GymCoach = {
     parseRepsRange,
     parseRirNumeric,
+    computeMuscleVolume,
     computeWeeklyMuscleVolume,
+    computeRollingMuscleVolume,
     extractFacts,
     evaluateDeload,
     evaluateSetProgression,

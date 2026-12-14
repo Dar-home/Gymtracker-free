@@ -240,22 +240,32 @@
       id: "volume",
       group: "programma",
       label: "Quanto volume faccio per questo muscolo?",
-      keywords: ["volume", "serie settimanali", "settimana", "muscolo", "mev", "mav", "troppo", "poco"],
+      keywords: ["volume", "serie settimanali", "settimana", "mese", "mensile", "4 settimane", "muscolo", "mev", "mav", "troppo", "poco"],
       build(ctx) {
         const w = ctx.weekly;
-        if (!w || !w.sets && w.sets !== 0) {
-          return `Non ho ancora abbastanza storico per stimare il volume settimanale di ${ctx.ex.muscleGroup || "questo muscolo"}. Con 2–3 sedute registrate il conteggio diventa affidabile.`;
+        const m = ctx.monthly;
+        const monthlyOk = Boolean(m && m.reliable && typeof m.sets === "number");
+        const weeklyOk = Boolean(w && typeof w.sets === "number");
+        if (!monthlyOk && !weeklyOk) {
+          return `Non ho ancora abbastanza storico per stimare il volume di ${ctx.ex.muscleGroup || "questo muscolo"}. Con 2–3 sedute registrate il conteggio diventa affidabile.`;
         }
-        const lm = w.landmarks || {};
+        const ref = monthlyOk ? m : w;
+        const lm = ref.landmarks || (w && w.landmarks) || {};
         const low = lm.mavLow != null ? lm.mavLow : 10;
         const high = lm.mavHigh != null ? lm.mavHigh : 16;
         const mev = lm.mev != null ? lm.mev : 6;
+        const mrv = lm.mrv != null ? lm.mrv : 20;
+        const value = ref.sets;
         let verdict = "Sei in una zona di lavoro produttiva.";
-        if (w.sets < mev) verdict = "Sei sotto il volume minimo efficace: valuta di aggiungere serie nell'arco della settimana.";
-        else if (w.sets > lm.mrv) verdict = "Sei oltre il volume massimo recuperabile: attenzione a fatica e qualità delle serie.";
-        else if (w.sets < low) verdict = "Sei nella parte bassa del range: va bene se stai ricostruendo o se il recupero è limitato.";
-        else if (w.sets > high) verdict = "Sei nella parte alta del range: controlla recupero e tecnica prima di aggiungere altro.";
-        return `Per ${ctx.ex.muscleGroup || "questo muscolo"} hai circa ${w.sets} serie settimanali (range di riferimento ${low}–${high}, minimo efficace ${mev}). ${verdict}`;
+        if (value < mev) verdict = "Sei sotto il volume minimo efficace: valuta di aggiungere serie nell'arco della settimana.";
+        else if (value > mrv) verdict = "Sei oltre il volume massimo recuperabile: attenzione a fatica e qualità delle serie.";
+        else if (value < low) verdict = "Sei nella parte bassa del range: va bene se stai ricostruendo o se il recupero è limitato.";
+        else if (value > high) verdict = "Sei nella parte alta del range: controlla recupero e tecnica prima di aggiungere altro.";
+        const horizon = monthlyOk
+          ? `nelle ultime 4 settimane fai in media ${value} serie a settimana`
+          : `hai circa ${value} serie settimanali`;
+        const weeklyNote = monthlyOk && weeklyOk ? ` Questa settimana sei a ${w.sets} serie.` : "";
+        return `Per ${ctx.ex.muscleGroup || "questo muscolo"} ${horizon} (range di riferimento ${low}–${high}, minimo efficace ${mev}).${weeklyNote} ${verdict}`;
       }
     },
     {
@@ -352,6 +362,9 @@
       lines.push(`- Consiglio del motore: ${ctx.advice.title || ""}${ctx.advice.reason ? " — " + ctx.advice.reason : ""}`);
     }
     if (ctx.method && ctx.method.label) lines.push(`- Metodo: ${ctx.method.label}`);
+    if (ctx.monthly && ctx.monthly.reliable) {
+      lines.push(`- Volume medio ultime 4 settimane: ${ctx.monthly.sets} serie/sett. (${ctx.monthly.sessions} sedute).`);
+    }
     if (ctx.daysSinceLast != null) lines.push(`- Giorni dall'ultima seduta registrata: ${ctx.daysSinceLast}`);
     const lvl = ctx.level === "simple" ? "semplice e discorsivo" : ctx.level === "advanced" ? "sintetico e tecnico" : "intermedio";
     lines.push(`- Registro richiesto: ${lvl}.`);

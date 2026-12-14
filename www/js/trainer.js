@@ -569,6 +569,8 @@
     return Math.round(totalSec / 60);
   }
 
+  // Le routine generate corrispondono ai giorni della settimana scelti
+  // (profile.days): sommare tutte le routine equivale al volume settimanale.
   function computeProgramAudit(routines, profile, obj, splitName) {
     const weeklyMap = {};
     (S.MUSCLE_GROUPS || []).forEach(mg => {
