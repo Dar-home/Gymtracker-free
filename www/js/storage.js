@@ -1000,6 +1000,7 @@
         });
         const customStep = parseNum(ex.weightStep != null ? ex.weightStep : cat.weightStep);
         const methodKey = (ex.progressionMethod && TRAINING_METHODS[ex.progressionMethod]) ? ex.progressionMethod : "auto";
+        const adviceBaseSets = parseInt(ex.adviceBaseSets, 10);
         return {
           id: ex.id || uid("ex"),
           catalogId: cat.id,
@@ -1010,6 +1011,7 @@
           progressionMethod: methodKey,
           weightStep: customStep > 0 ? Math.round(customStep * 100) / 100 : null,
           sets: Math.max(1, parseInt(ex.sets, 10) || 3),
+          adviceBaseSets: adviceBaseSets > 0 ? adviceBaseSets : null,
           repsTarget: String(ex.repsTarget || "8–10"),
           defaultWeight: parseNum(ex.defaultWeight),
           restSec: Math.max(10, parseInt(ex.restSec, 10) || cat.defaultRestSec || 90),

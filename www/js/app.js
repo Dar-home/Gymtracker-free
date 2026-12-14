@@ -9,7 +9,7 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "2026-12-11.2";
+  const APP_BUILD = "2026-12-14.1";
 
   let state = null;
   let currentTab = "train";
@@ -29,6 +29,7 @@
   let restAutoCloseTimerId = null;
   let jumpNextFabTarget = null;
   let jumpNextFabRaf = 0;
+  let lastNativePillSig = "";
 
   function hapticTap(ms) {
     if (navigator && typeof navigator.vibrate === "function") {
@@ -1195,6 +1196,7 @@
       return null;
     }
     const grouped = groupRoutineExercises(routine.exercises);
+    const pending = [];
     for (const grp of grouped) {
       if (grp.type === "single") {
         const rawEx = grp.item;
@@ -1205,14 +1207,14 @@
         const allDone = setsData.length > 0 && setsData.every(s => s.done);
         if (!isSkipped && !isLocked && !allDone) {
           const doneCount = setsData.filter(s => s.done && !s.warmup).length;
-          return {
+          pending.push({
             type: "single",
             selector: `[data-card-ex-id="${rawEx.id}"]`,
             collapseKey: rawEx.id,
             numLabel: String(grp.index + 1).padStart(2, "0"),
             title: ex.name,
             inProgress: doneCount > 0
-          };
+          });
         }
       } else {
         const [rawEx1, rawEx2] = grp.items;
@@ -1225,16 +1227,22 @@
         const allSsDone = setsA.length > 0 && setsB.length > 0 && setsA.every(s => s.done) && setsB.every(s => s.done);
         if (!isSsSkipped && !isSsLocked && !allSsDone) {
           const anyDone = setsA.some(s => s.done) || setsB.some(s => s.done);
-          return {
+          pending.push({
             type: "superset",
             selector: `[data-card-ss-id="${grp.groupId}"]`,
             collapseKey: grp.groupId,
             numLabel: `SS ${grp.indices[0] + 1}+${grp.indices[1] + 1}`,
             title: `${ex1.name} + ${ex2.name}`,
             inProgress: anyDone
-          };
+          });
         }
       }
+    }
+    if (pending.length) {
+      // Priorita' all'esercizio gia' iniziato (es. macchina occupata su quello precedente):
+      // si riprende da li' e solo dopo si torna al primo esercizio non svolto della scaletta.
+      const inProgress = pending.filter(t => t.inProgress);
+      return inProgress.length ? inProgress[inProgress.length - 1] : pending[0];
     }
     return {
       type: "finish",
@@ -1489,6 +1497,10 @@
         arr.push({ weight: fallbackW, reps: fallbackR, rir: "-", done: false });
       }
       if (!(draft.tempSwaps && draft.tempSwaps[exId])) {
+        const baseSets = Math.max(1, parseInt(rawEx.sets, 10) || workingCount || 1);
+        if (targetCount > baseSets && !(Number(rawEx.adviceBaseSets) > 0)) {
+          rawEx.adviceBaseSets = baseSets;
+        }
         rawEx.sets = targetCount;
       }
       persist();
@@ -2624,6 +2636,30 @@
     return true;
   }
 
+  function isLockTargetsAllDone(draft, lockIds) {
+    const ids = String(lockIds || "").split(",").map(id => id.trim()).filter(Boolean);
+    if (!ids.length) return false;
+    return ids.every(id => {
+      const arr = (draft && draft.exercises && draft.exercises[id]) || [];
+      const working = arr.filter(s => !s.warmup);
+      return working.length > 0 && working.every(s => s.done);
+    });
+  }
+
+  function renderLockPromptHtml(lockIds) {
+    return `
+      <div class="ex-lock-prompt">
+        <span>Hai finito le serie: vuoi bloccare i dati?</span>
+        <button type="button" class="btn-apply-advice js-lock-and-sync" data-lock-ids="${esc(lockIds)}">🔒 Blocca dati</button>
+      </div>
+    `;
+  }
+
+  function renderLockPromptSlotHtml(draft, lockIds, isLocked) {
+    const show = !isLocked && isLockTargetsAllDone(draft, lockIds);
+    return `<div class="js-lock-prompt-slot" data-lock-ids="${esc(lockIds)}">${show ? renderLockPromptHtml(lockIds) : ""}</div>`;
+  }
+
   function renderLiveExerciseAdviceHtml(ex, draftSets, prefixLabel, isLocked, lockTargets) {
     const arr = Array.isArray(draftSets) ? draftSets : [];
     const workingTotal = arr.filter(s => !s.warmup).length;
@@ -2639,13 +2675,6 @@
     const tagText = allDone
       ? `✓ ${prefix}Esercizio completato · Prossima seduta (${esc(advice.methodLabel || "")})`
       : `${prefix}Stima parziale (${doneSets.length}/${workingTotal} serie)`;
-    const targetsAttr = lockTargets ? esc(lockTargets) : esc(ex.id);
-    const lockPromptHtml = (allDone && !isLocked) ? `
-      <div class="ex-lock-prompt">
-        <span>Hai finito le serie: vuoi bloccare i dati?</span>
-        <button type="button" class="btn-apply-advice js-lock-and-sync" data-lock-ids="${targetsAttr}">🔒 Blocca dati</button>
-      </div>
-    ` : "";
     const remainingWorking = workingTotal - doneSets.length;
     const rawActs = Array.isArray(advice.actions) ? advice.actions : [];
     const liveQuickActs = [];
@@ -2685,7 +2714,6 @@
         <div class="ex-advice-reason">${esc(advice.reason)}</div>
         ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
         ${renderCoachActionsHtml(ex.id, liveQuickActs, advice.reasoning, isLocked)}
-        ${lockPromptHtml}
       </div>
     `;
   }
@@ -2730,6 +2758,16 @@
       isSuperset: box.dataset.superset === "1"
     };
     box.innerHTML = renderAdviceAreaHtml(ex, setsArr, prefix, isLocked, lockTargets, ctxOpts);
+    const card = typeof box.closest === "function" ? box.closest(".card") : null;
+    const slot = card ? card.querySelector(".js-lock-prompt-slot") : null;
+    if (slot) {
+      const lockIds = slot.dataset.lockIds || lockTargets;
+      const allLocked = String(lockIds || "").split(",").filter(Boolean)
+        .every(id => isExerciseLocked(draft, id));
+      slot.innerHTML = (!allLocked && isLockTargetsAllDone(draft, lockIds))
+        ? renderLockPromptHtml(lockIds)
+        : "";
+    }
   }
 
   function renderWeightStepperHtml(opts) {
@@ -2841,6 +2879,7 @@
 
     const routine = state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
     const draft = getOrCreateDraft(routine);
+    syncNativeSessionPill();
     const m = computeLiveSessionMetrics(routine, draft);
 
     const resumedSess = draft.resumedFromSessionId
@@ -3080,6 +3119,7 @@
                   </div>
                   <button type="button" class="btn-rest-pill is-primary-rest js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia recupero · Tieni premuto: modifica">⏱️ ${ex.restSec || 90}s</button>
                 </div>
+                ${renderLockPromptSlotHtml(draft, rawEx.id, isLocked)}
               </div>
             </div>
           </article>
@@ -3306,6 +3346,7 @@
                 <button type="button" class="btn btn-secondary btn-sm js-rem-set" data-ex-id="${esc(ex2.id)}" ${(setsB.length <= 1 || isSsLocked) ? "disabled" : ""}>−1 B</button>
               </div>
             </div>
+            ${renderLockPromptSlotHtml(draft, ssLockIds, isSsLocked)}
           </div>
         </article>
       `;
@@ -3853,6 +3894,15 @@
           newPrItems.push(`${ex.name}: 1RM ${formatDec(exBestOrm)} kg (ex ${formatDec(histStats.best1RM)} kg)`);
         } else if (histStats.maxWeight > 0 && exMaxWeight > histStats.maxWeight) {
           newPrItems.push(`${ex.name}: Carico ${formatDec(exMaxWeight)} kg (ex ${formatDec(histStats.maxWeight)} kg)`);
+        }
+
+        // Le serie extra aggiunte dal consiglio erano un ponte: quando il carico
+        // sale rispetto alla seduta precedente, dalla prossima si torna alle serie base.
+        const adviceBaseSets = parseInt(rawEx.adviceBaseSets, 10);
+        if (!ex._isTempSwap && adviceBaseSets > 0 && rawEx.sets > adviceBaseSets &&
+            histStats.maxWeight > 0 && exMaxWeight > histStats.maxWeight + 0.001) {
+          rawEx.sets = adviceBaseSets;
+          delete rawEx.adviceBaseSets;
         }
 
         completedExercises.push({
@@ -4561,6 +4611,7 @@
               }
 
               const prevCustomStep = existingEx.weightStep != null ? existingEx.weightStep : null;
+              const prevSets = parseInt(existingEx.sets, 10) || 0;
               Object.assign(existingEx, {
                 catalogId: nextCatalogId,
                 name,
@@ -4575,6 +4626,7 @@
                 restSec,
                 note
               });
+              if (sets !== prevSets) delete existingEx.adviceBaseSets;
               if (customWeightStep !== null || prevCustomStep !== null) {
                 S.syncExerciseWeightStep(state, existingEx, customWeightStep);
               }
@@ -7659,6 +7711,11 @@
     const startMs = (sess.startedAtMs > 0 && !sess.isPaused)
       ? Math.max(0, Date.now() - (T.getSessionElapsedSec ? T.getSessionElapsedSec() * 1000 : 0))
       : 0;
+    // Evita di riavviare la notifica persistente a ogni render: aggiorna solo
+    // quando cambiano scheda, stato del timer o preferenze.
+    const sig = `${enabled ? 1 : 0}|${routineName}|${startMs > 0 ? 1 : 0}`;
+    if (sig === lastNativePillSig) return;
+    lastNativePillSig = sig;
     T.syncSessionPill(enabled, routineName, startMs);
   }
 
