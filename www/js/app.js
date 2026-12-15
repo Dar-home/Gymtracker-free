@@ -9,7 +9,11 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "2026-12-14.2";
+  const APP_BUILD = "2026-12-14.4";
+  const HOLD_TO_EDIT_MS = 1500;
+  const BACKUP_ROTATION_PREFIX = "gymtracker-abc-backup-";
+  const BACKUP_ROTATION_KEEP = 3;
+  let lastHoldEditHintAt = 0;
 
   let state = null;
   let currentTab = "train";
@@ -28,7 +32,6 @@
   let toastTimer = null;
   let restAutoCloseTimerId = null;
   let jumpNextFabTarget = null;
-  let jumpNextFabRaf = 0;
   let lastNativePillSig = "";
 
   function hapticTap(ms) {
@@ -1253,31 +1256,12 @@
     };
   }
 
-  function jumpTargetIsOnScreen(target) {
-    if (!target || !target.selector) return false;
-    const el = document.querySelector(target.selector);
-    if (!el) return false;
-    const rect = el.getBoundingClientRect();
-    const vh = global.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
-    if (!vh) return false;
-    const line = vh * 0.42;
-    return rect.top <= line && rect.bottom >= line;
-  }
-
   function syncJumpNextFabVisibility() {
     const fab = document.getElementById("btnJumpNextExercise");
     if (!fab) return;
-    if (!jumpNextFabTarget) {
-      fab.classList.remove("visible");
-      return;
-    }
-    // Fuori dal tab Allenamento il riquadro di destinazione non è misurabile:
-    // il FAB resta disponibile e al tocco riporta alla seduta.
-    if (currentTab !== "train") {
-      fab.classList.add("visible");
-      return;
-    }
-    fab.classList.toggle("visible", !jumpTargetIsOnScreen(jumpNextFabTarget));
+    // Il pulsante resta sempre disponibile durante la seduta: non deve
+    // sparire quando l'esercizio di destinazione è già visibile.
+    fab.classList.toggle("visible", Boolean(jumpNextFabTarget));
   }
 
   function updateJumpNextFab() {
@@ -2805,6 +2789,178 @@
     }
   }
 
+  /* ==========================================================================
+     MODIFICA PESO/REPETIZIONI CON PRESSIONE PROLUNGATA (1,5s)
+     ========================================================================== */
+  function bindHoldToEditInput(inp) {
+    if (!inp || inp.dataset.holdBound === "1") return;
+    inp.dataset.holdBound = "1";
+    if (inp.disabled) return;
+
+    const stepper = typeof inp.closest === "function" ? inp.closest(".weight-stepper") : null;
+    inp.readOnly = true;
+    inp.classList.add("hold-locked");
+    inp.classList.remove("hold-unlocked", "is-holding");
+    if (!inp.hasAttribute("title")) inp.title = "Tieni premuto 1,5 secondi per modificare";
+
+    let pointerTimer = null;
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+    let unlockedByHold = false;
+    let keyTimer = null;
+
+    const setHolding = on => {
+      inp.classList.toggle("is-holding", on);
+      if (stepper) stepper.classList.toggle("is-holding", on);
+    };
+
+    const clearPointerHold = () => {
+      if (pointerTimer) {
+        clearTimeout(pointerTimer);
+        pointerTimer = null;
+      }
+      setHolding(false);
+    };
+
+    const showHoldHint = () => {
+      const now = Date.now();
+      if (now - lastHoldEditHintAt < 2200) return;
+      lastHoldEditHintAt = now;
+      showToast("Tieni premuto 1,5 secondi sul valore per modificarlo", "info", 2200);
+    };
+
+    const unlock = () => {
+      if (inp.disabled) return;
+      clearPointerHold();
+      unlockedByHold = true;
+      inp.readOnly = false;
+      inp.classList.remove("hold-locked");
+      inp.classList.add("hold-unlocked");
+      hapticTap(20);
+      try {
+        inp.focus({ preventScroll: true });
+      } catch {
+        try { inp.focus(); } catch { /* ignorato */ }
+      }
+      const finePointer = !global.matchMedia || global.matchMedia("(pointer: fine)").matches;
+      if (finePointer && typeof inp.select === "function") {
+        try { inp.select(); } catch { /* selezione non supportata */ }
+      }
+    };
+
+    const relock = () => {
+      if (inp.disabled) return;
+      if (inp.readOnly && inp.classList.contains("hold-locked")) return;
+      inp.readOnly = true;
+      inp.classList.remove("hold-unlocked", "is-holding");
+      inp.classList.add("hold-locked");
+      if (stepper) stepper.classList.remove("is-holding");
+    };
+
+    inp.addEventListener("pointerdown", e => {
+      if (inp.disabled || !inp.readOnly) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      pointerId = e.pointerId != null ? e.pointerId : null;
+      startX = Number(e.clientX) || 0;
+      startY = Number(e.clientY) || 0;
+      moved = false;
+      unlockedByHold = false;
+      clearPointerHold();
+      setHolding(true);
+      pointerTimer = setTimeout(unlock, HOLD_TO_EDIT_MS);
+    });
+
+    inp.addEventListener("pointermove", e => {
+      if (!pointerTimer) return;
+      if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) return;
+      if (Math.hypot((Number(e.clientX) || 0) - startX, (Number(e.clientY) || 0) - startY) > 10) {
+        moved = true;
+        clearPointerHold();
+      }
+    });
+
+    const finishPointer = e => {
+      if (pointerId != null && e && e.pointerId != null && e.pointerId !== pointerId) return;
+      const hadTimer = Boolean(pointerTimer);
+      clearPointerHold();
+      pointerId = null;
+      if (hadTimer && !moved && e && e.type === "pointerup") showHoldHint();
+      if (!inp.readOnly && unlockedByHold && e && e.type === "pointerup") {
+        // Su mobile il focus chiesto dentro un timer può non aprire la tastiera:
+        // lo richiediamo anche qui, dentro il gesto dell'utente.
+        try { inp.focus({ preventScroll: true }); } catch { /* ignorato */ }
+      }
+    };
+
+    inp.addEventListener("pointerup", finishPointer);
+    inp.addEventListener("pointercancel", finishPointer);
+    inp.addEventListener("pointerleave", e => {
+      if (e.pointerType === "mouse") finishPointer(e);
+    });
+
+    inp.addEventListener("click", e => {
+      if (inp.disabled) return;
+      if (inp.readOnly) {
+        e.preventDefault();
+        try { inp.blur(); } catch { /* ignorato */ }
+        showHoldHint();
+        return;
+      }
+      if (unlockedByHold) {
+        try { inp.focus({ preventScroll: true }); } catch { /* ignorato */ }
+      }
+    });
+
+    inp.addEventListener("beforeinput", e => {
+      if (inp.readOnly) e.preventDefault();
+    });
+    inp.addEventListener("paste", e => {
+      if (inp.readOnly) e.preventDefault();
+    });
+    inp.addEventListener("contextmenu", e => {
+      if (inp.readOnly) e.preventDefault();
+    });
+    inp.addEventListener("blur", () => {
+      if (keyTimer) {
+        clearTimeout(keyTimer);
+        keyTimer = null;
+      }
+      setHolding(false);
+      unlockedByHold = false;
+      relock();
+    });
+
+    inp.addEventListener("keydown", e => {
+      if (!inp.readOnly) return;
+      if (e.key === "Tab" || e.key === "Escape") return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (!keyTimer && !e.repeat) {
+          setHolding(true);
+          keyTimer = setTimeout(() => {
+            keyTimer = null;
+            unlock();
+          }, HOLD_TO_EDIT_MS);
+        }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+    });
+
+    inp.addEventListener("keyup", e => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      if (keyTimer) {
+        clearTimeout(keyTimer);
+        keyTimer = null;
+        setHolding(false);
+        if (inp.readOnly) showHoldHint();
+      }
+    });
+  }
+
   function renderWeightStepperHtml(opts) {
     const stepDelta = opts.stepDelta || 1;
     const isInt = Boolean(opts.isInt);
@@ -2816,13 +2972,18 @@
     const subTag = opts.hideStepLabel ? "" : `<small>${stepDelta}</small>`;
     const unit = isInt ? "rip." : "kg";
     const disabledAttr = opts.disabled ? "disabled" : "";
+    const holdEnabled = Boolean(opts.holdToEdit && !opts.disabled);
+    const holdClass = holdEnabled ? " hold-locked" : "";
+    const holdAttrs = holdEnabled
+      ? 'readonly data-hold-edit="1" title="Tieni premuto 1,5 secondi per modificare"'
+      : "";
     return `
       <div class="${wrapClass}" data-step="${stepDelta}" data-int="${isInt ? "1" : "0"}">
         <button type="button" class="weight-step-btn minus js-w-step" data-delta="-${stepDelta}" aria-label="Diminuisci di ${stepDelta} ${unit}" ${disabledAttr}>
           <span>−</span>${subTag}
         </button>
-        <input ${idAttr} ${typeAttrs} ${disabledAttr}
-          class="set-input weight-input ${esc(opts.inputClass || "")}"
+        <input ${idAttr} ${typeAttrs} ${disabledAttr} ${holdAttrs}
+          class="set-input weight-input ${esc(opts.inputClass || "")}${holdClass}"
           value="${esc(weightInputValue(opts.value))}"
           placeholder="${esc(weightInputValue(opts.placeholder))}"
           aria-label="${esc(opts.ariaLabel || "Valore")}" />
@@ -2852,6 +3013,7 @@
             value: s.weight,
             placeholder: ex.defaultWeight > 0 ? ex.defaultWeight : "kg",
             stepDelta,
+            holdToEdit: true,
             disabled: isLocked,
             ariaLabel: `Kg serie ${sIdx + 1}`
           })}
@@ -2863,6 +3025,7 @@
             isInt: true,
             compact: true,
             hideStepLabel: true,
+            holdToEdit: true,
             disabled: isLocked,
             ariaLabel: `Reps serie ${sIdx + 1}`
           })}
@@ -3211,6 +3374,7 @@
                   value: sA.weight,
                   placeholder: ex1.defaultWeight > 0 ? ex1.defaultWeight : "kg",
                   stepDelta: stepA,
+                  holdToEdit: true,
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex1.name} giro ${rIdx + 1}`
                 })}
@@ -3222,6 +3386,7 @@
                   isInt: true,
                   compact: true,
                   hideStepLabel: true,
+                  holdToEdit: true,
                   disabled: isSsLocked,
                   ariaLabel: `Reps ${ex1.name} giro ${rIdx + 1}`
                 })}
@@ -3243,6 +3408,7 @@
                   value: sB.weight,
                   placeholder: ex2.defaultWeight > 0 ? ex2.defaultWeight : "kg",
                   stepDelta: stepB,
+                  holdToEdit: true,
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex2.name} giro ${rIdx + 1}`
                 })}
@@ -3254,6 +3420,7 @@
                   isInt: true,
                   compact: true,
                   hideStepLabel: true,
+                  holdToEdit: true,
                   disabled: isSsLocked,
                   ariaLabel: `Reps ${ex2.name} giro ${rIdx + 1}`
                 })}
@@ -3401,6 +3568,8 @@
       const chkBtn = itemEl.querySelector(".js-chk-btn");
       const ormBadge = itemEl.querySelector(".js-orm-badge");
       const volMini = itemEl.querySelector(".js-vol-mini");
+      bindHoldToEditInput(wIn);
+      bindHoldToEditInput(rIn);
 
       function refreshSingleRow() {
         const s = draft.exercises[exId][setIdx];
@@ -3501,6 +3670,10 @@
       const ormBEl = blockEl.querySelector(".js-ss-orm-b");
 
       const chkBtn = blockEl.querySelector(".js-ss-chk-btn");
+      bindHoldToEditInput(wA);
+      bindHoldToEditInput(rA);
+      bindHoldToEditInput(wB);
+      bindHoldToEditInput(rB);
 
       function refreshPairRows() {
         const sA = draft.exercises[exAId][rIdx];
@@ -7738,12 +7911,12 @@
       const info = await ext.getBackupFolderInfo();
       const parts = [];
       if (info && info.linked) {
-        parts.push(`✅ Cartella collegata: <strong>${esc(info.folderLabel || "Esterna")}</strong> (auto-sync attivo su <code>gymtracker-autosave.json</code>).`);
+        parts.push(`✅ Cartella collegata: <strong>${esc(info.folderLabel || "Esterna")}</strong> (auto-sync attivo su <code>gymtracker-autosave.json</code>, sovrascritto a ogni salvataggio).`);
         if (linkBtn) linkBtn.textContent = "📁 Cambia cartella auto-backup";
         if (unlinkBtn) unlinkBtn.style.display = "block";
       } else {
         if (info && info.supportsDownloads) {
-          parts.push("📦 Auto-salvataggio attivo in <code>Download/GymTracker/gymtracker-autosave.json</code> (o collega una tua cartella).");
+          parts.push("📦 Auto-salvataggio attivo in <code>Download/GymTracker/gymtracker-autosave.json</code> (sovrascritto a ogni salvataggio, oppure collega una tua cartella).");
         } else {
           parts.push("⚠️ Collega una cartella esterna per salvare automaticamente anche fuori dall'APK.");
         }
@@ -7916,7 +8089,13 @@
     const ext = getExternalBackupPlugin();
     if (ext && typeof ext.saveToDownloads === "function") {
       try {
-        const res = await ext.saveToDownloads({ filename, content: jsonStr, mimeType: "application/json" });
+        const res = await ext.saveToDownloads({
+          filename,
+          content: jsonStr,
+          mimeType: "application/json",
+          rotationPrefix: BACKUP_ROTATION_PREFIX,
+          rotationKeep: BACKUP_ROTATION_KEEP
+        });
         if (res && res.saved) {
           markBackupDone();
           renderExternalBackupStatus();
@@ -8103,12 +8282,6 @@
     if (askBtn) askBtn.addEventListener("click", () => openAskCoachModal());
     const askBtnManage = document.getElementById("btnOpenAskCoachManage");
     if (askBtnManage) askBtnManage.addEventListener("click", () => openAskCoachModal());
-
-    global.addEventListener("scroll", () => {
-      if (jumpNextFabRaf) return;
-      const run = () => { jumpNextFabRaf = 0; syncJumpNextFabVisibility(); };
-      jumpNextFabRaf = global.requestAnimationFrame ? global.requestAnimationFrame(run) : (run(), 1);
-    }, { passive: true });
 
     document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
     document.getElementById("modalBackdrop").addEventListener("click", e => {

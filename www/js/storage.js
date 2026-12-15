@@ -7,7 +7,8 @@
   const STORAGE_KEY_V3 = "gymtracker_abc_v3";
   const LEGACY_STORAGE_KEY_V2 = "gymtracker_abc_v2";
   const RECOVERY_KEY_PREFIX = "gymtracker_abc_corrupt_";
-  const MAX_RECOVERY_COPIES = 3;
+  const RECOVERY_KEY_LATEST = RECOVERY_KEY_PREFIX + "latest";
+  const MAX_RECOVERY_COPIES = 1;
   const CATALOG_IMPORT_MAX = 2000;
   const SCHEMA_VERSION = 3;
   let lastLoadError = null;
@@ -1143,8 +1144,10 @@
   function pruneRecoveryCopies(maxKeep) {
     const keep = Math.max(1, maxKeep || MAX_RECOVERY_COPIES);
     const keys = listRecoveryKeys();
-    while (keys.length > keep) {
-      const oldest = keys.shift();
+    const others = keys.filter(k => k !== RECOVERY_KEY_LATEST);
+    const maxOthers = Math.max(0, keep - (keys.length !== others.length ? 1 : 0));
+    while (others.length > maxOthers) {
+      const oldest = others.shift();
       try {
         localStorage.removeItem(oldest);
       } catch (err) {
@@ -1154,7 +1157,9 @@
   }
 
   function preserveCorruptPayload(storageKey, rawValue, error) {
-    const recoveryKey = RECOVERY_KEY_PREFIX + new Date().toISOString().replace(/[:.]/g, "-");
+    // Slot unico: la copia più recente sovrascrive quella precedente, così
+    // i vecchi salvataggi di recovery non riempiono localStorage.
+    const recoveryKey = RECOVERY_KEY_LATEST;
     let saved = false;
     try {
       localStorage.setItem(recoveryKey, rawValue);
@@ -1175,6 +1180,16 @@
     return lastLoadError;
   }
 
+  function removeLegacyV2Copy() {
+    try {
+      if (localStorage.getItem(LEGACY_STORAGE_KEY_V2) != null) {
+        localStorage.removeItem(LEGACY_STORAGE_KEY_V2);
+      }
+    } catch (err) {
+      console.error("Impossibile rimuovere il vecchio salvataggio v2:", err);
+    }
+  }
+
   function loadState() {
     lastLoadError = null;
 
@@ -1187,7 +1202,9 @@
 
     if (rawV3) {
       try {
-        return migrateState(JSON.parse(rawV3));
+        const migratedV3 = migrateState(JSON.parse(rawV3));
+        removeLegacyV2Copy();
+        return migratedV3;
       } catch (err) {
         preserveCorruptPayload(STORAGE_KEY_V3, rawV3, err);
       }
@@ -1203,7 +1220,7 @@
     if (rawV2) {
       try {
         const migrated = migrateState(JSON.parse(rawV2));
-        saveState(migrated);
+        if (saveState(migrated)) removeLegacyV2Copy();
         if (lastLoadError) lastLoadError.recoveredFromV2 = true;
         return migrated;
       } catch (err) {

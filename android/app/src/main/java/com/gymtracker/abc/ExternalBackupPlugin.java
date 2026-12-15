@@ -14,6 +14,7 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Log;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -27,6 +28,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 @CapacitorPlugin(name = "ExternalBackup")
 public class ExternalBackupPlugin extends Plugin {
@@ -36,6 +40,7 @@ public class ExternalBackupPlugin extends Plugin {
     private static final String KEY_FOLDER_LABEL = "folderLabel";
     private static final String KEY_LAST_SAVED_MS = "lastSavedMs";
     private static final String DEFAULT_AUTOSAVE_NAME = "gymtracker-autosave.json";
+    private static final String TAG = "ExternalBackup";
 
     @PluginMethod
     public void getBackupFolderInfo(PluginCall call) {
@@ -175,8 +180,18 @@ public class ExternalBackupPlugin extends Plugin {
         String filename = sanitizeFilename(call.getString("filename", "gymtracker-backup.json"));
         String content = call.getString("content", "");
         String mimeType = call.getString("mimeType", "application/json");
+        String rotationPrefix = call.getString("rotationPrefix", "");
+        Integer rotationKeepOpt = call.getInt("rotationKeep", 3);
+        int rotationKeep = rotationKeepOpt == null ? 3 : Math.max(1, rotationKeepOpt);
         try {
             String savedPath = writeToDownloads(filename, content, mimeType);
+            if (rotationPrefix != null && !rotationPrefix.trim().isEmpty()) {
+                try {
+                    pruneOldDownloads(rotationPrefix.trim(), rotationKeep, filename);
+                } catch (Throwable pruneErr) {
+                    Log.w(TAG, "Pulizia dei backup vecchi non riuscita", pruneErr);
+                }
+            }
             long now = System.currentTimeMillis();
             getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putLong(KEY_LAST_SAVED_MS, now)
@@ -188,6 +203,103 @@ public class ExternalBackupPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Salvataggio in Download/GymTracker non riuscito", e);
+        }
+    }
+
+    /**
+     * Mantiene solo i backup più recenti con il prefisso indicato: dopo aver
+     * scritto il nuovo file, elimina i più vecchi oltre il limite.
+     */
+    private void pruneOldDownloads(String prefix, int keep, String currentName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pruneOldDownloadsMediaStore(prefix, keep, currentName);
+        } else {
+            pruneOldDownloadsLegacy(prefix, keep, currentName);
+        }
+    }
+
+    private void pruneOldDownloadsMediaStore(String prefix, int keep, String currentName) {
+        ContentResolver cr = getContext().getContentResolver();
+        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        String relPath = Environment.DIRECTORY_DOWNLOADS + "/GymTracker/";
+        String[] proj = {
+            MediaStore.Downloads._ID,
+            MediaStore.Downloads.DISPLAY_NAME,
+            MediaStore.Downloads.DATE_MODIFIED
+        };
+        String sel = MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?";
+        String[] args = { prefix + "%", relPath };
+        String sortOrder = MediaStore.Downloads.DATE_MODIFIED + " DESC, " + MediaStore.Downloads._ID + " DESC";
+
+        List<Long> ids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        try (Cursor c = cr.query(collection, proj, sel, args, sortOrder)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    ids.add(c.getLong(0));
+                    String name = c.getString(1);
+                    names.add(name == null ? "" : name);
+                }
+            }
+        } catch (Throwable err) {
+            Log.w(TAG, "Lettura elenco backup non riuscita", err);
+            return;
+        }
+        if (ids.size() <= keep) return;
+
+        // Il backup appena scritto non va mai eliminato, anche se la data
+        // modificata non fosse ancora aggiornata nel database MediaStore.
+        List<Integer> order = new ArrayList<>();
+        if (currentName != null && !currentName.isEmpty()) {
+            for (int i = 0; i < names.size(); i++) {
+                if (currentName.equals(names.get(i))) order.add(i);
+            }
+        }
+        for (int i = 0; i < names.size(); i++) {
+            if (currentName == null || !currentName.equals(names.get(i))) order.add(i);
+        }
+
+        List<String> keptNames = new ArrayList<>();
+        for (Integer idx : order) {
+            String name = names.get(idx);
+            if (keptNames.contains(name)) continue;
+            if (keptNames.size() < keep) {
+                keptNames.add(name);
+                continue;
+            }
+            long id = ids.get(idx);
+            try {
+                cr.delete(ContentUris.withAppendedId(collection, id), null, null);
+            } catch (Throwable err) {
+                Log.w(TAG, "Impossibile eliminare il vecchio backup " + name, err);
+            }
+        }
+    }
+
+    private void pruneOldDownloadsLegacy(String prefix, int keep, String currentName) {
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File dir = new File(downloads, "GymTracker");
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) return;
+
+        List<File> backups = new ArrayList<>();
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix)) backups.add(f);
+        }
+        if (backups.size() <= keep) return;
+        Collections.sort(backups, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+
+        List<String> keptNames = new ArrayList<>();
+        if (currentName != null && !currentName.isEmpty()) keptNames.add(currentName);
+        for (File f : backups) {
+            if (keptNames.contains(f.getName())) continue;
+            if (keptNames.size() < keep) {
+                keptNames.add(f.getName());
+                continue;
+            }
+            if (!f.delete()) {
+                Log.w(TAG, "Impossibile eliminare il vecchio backup " + f.getName());
+            }
         }
     }
 
