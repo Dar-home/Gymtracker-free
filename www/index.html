@@ -435,12 +435,12 @@
       white-space: nowrap;
     }
 
-    .badge-forza { background: rgba(245, 158, 11, 0.13); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.3); }
-    .badge-ipertrofia { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.28); }
-    .badge-core { background: rgba(52, 211, 153, 0.12); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.28); }
-    .badge-ss { background: rgba(168, 85, 247, 0.16); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.42); }
-    .badge-muscle { background: rgba(255, 255, 255, 0.05); color: var(--text-muted); border: 1px solid var(--border); }
-    .badge-step { background: rgba(56, 189, 248, 0.09); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.24); }
+    .badge-forza { background: rgba(245, 158, 11, 0.2); color: #fef3c7; border: 1px solid rgba(245, 158, 11, 0.55); }
+    .badge-ipertrofia { background: rgba(56, 189, 248, 0.2); color: #e0f2fe; border: 1px solid rgba(56, 189, 248, 0.55); }
+    .badge-core { background: rgba(52, 211, 153, 0.2); color: #d1fae5; border: 1px solid rgba(52, 211, 153, 0.55); }
+    .badge-ss { background: rgba(168, 85, 247, 0.24); color: #f3e8ff; border: 1px solid rgba(192, 132, 252, 0.6); }
+    .badge-muscle { background: rgba(255, 255, 255, 0.09); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.45); }
+    .badge-step { background: rgba(56, 189, 248, 0.18); color: #e0f2fe; border: 1px solid rgba(56, 189, 248, 0.5); }
 
     .input-field, .select-field, .textarea-field {
       width: 100%;
@@ -832,9 +832,9 @@
     }
 
     .badge-skipped {
-      background: rgba(148, 163, 184, 0.14);
-      color: #cbd5e1;
-      border: 1px solid rgba(148, 163, 184, 0.34);
+      background: rgba(148, 163, 184, 0.22);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.5);
     }
 
     .btn-skip-pill {
@@ -887,9 +887,9 @@
     }
 
     .badge-locked {
-      background: rgba(56, 189, 248, 0.14);
-      color: #bae6fd;
-      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: rgba(56, 189, 248, 0.2);
+      color: #e0f2fe;
+      border: 1px solid rgba(56, 189, 248, 0.55);
     }
 
     .ex-lock-banner {
@@ -994,14 +994,14 @@
     }
 
     .badge-delta-down {
-      background: rgba(245, 158, 11, 0.14);
-      color: #fde68a;
-      border: 1px solid rgba(245, 158, 11, 0.42);
+      background: rgba(245, 158, 11, 0.2);
+      color: #fef3c7;
+      border: 1px solid rgba(245, 158, 11, 0.55);
     }
 
     .badge-delta-eq {
       background: var(--surface-2);
-      color: var(--text-muted);
+      color: #e2e8f0;
       border: 1px solid var(--border-light);
     }
 
@@ -3402,6 +3402,19 @@
     .toast.show { transform: translateX(-50%) translateY(0); }
     .toast.toast-success { border-color: var(--success); background: #0e2819; color: #bbf7d0; }
     .toast.toast-danger { border-color: var(--danger); background: #2d1116; color: #fecaca; }
+    .toast-action {
+      margin-left: 10px;
+      padding: 4px 10px;
+      min-height: 30px;
+      border-radius: 8px;
+      border: 1px solid currentColor;
+      background: rgba(255, 255, 255, 0.12);
+      color: inherit;
+      font: inherit;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .toast-action:active { transform: scale(0.96); }
 
     .empty-state {
       text-align: center;
@@ -3627,6 +3640,16 @@
       padding: 5px 8px;
       display: inline-block;
     }
+
+    /* Accessibilità: rispetta la preferenza di sistema per animazioni ridotte */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -3790,6 +3813,7 @@
           <h2 class="section-heading">Protezione Dati Locali</h2>
           <p class="section-subtitle">I dati vivono solo in questo browser: proteggili dallo svuotamento automatico e controlla lo spazio disponibile.</p>
           <div id="storageHealthLine" class="storage-health-line">Verifica in corso…</div>
+          <div id="storageHealthActions" style="display:none; flex-direction:column; gap:8px; margin-top:10px;"></div>
           <button id="btnPersistStorage" class="btn btn-secondary btn-sm btn-block" type="button" style="margin-top:10px;">
             Proteggi i dati dallo svuotamento automatico
           </button>
@@ -3927,6 +3951,16 @@
           </div>
           <div class="toggle-row">
             <div>
+              <div style="font-weight:700; font-size:0.9rem;">Protezione modifiche (pressione 1,5s)</div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">Kg e ripetizioni si modificano tenendo premuto 1,5s (evita tocchi accidentali). Se spento, basta un tocco.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="prefHoldToEdit" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="toggle-row">
+            <div>
               <div style="font-weight:700; font-size:0.9rem;">Arrotondamento carico suggerito</div>
               <div style="font-size:0.78rem; color:var(--text-muted);">Arrotondamento base su carichi leggeri (&lt;30 kg) senza step personalizzato</div>
             </div>
@@ -3971,6 +4005,9 @@
             </button>
             <button id="btnRestoreExtFile" class="btn btn-secondary btn-sm btn-block" type="button">
               ♻️ Ripristina da file esterno (.json)
+            </button>
+            <button id="btnRestoreAutoBackup" class="btn btn-secondary btn-sm btn-block" type="button">
+              ♻️ Ripristina auto-backup esterno
             </button>
             <button id="btnUnlinkExtFolder" class="btn btn-danger btn-sm btn-block" type="button" style="display:none;">
               Scollega cartella esterna

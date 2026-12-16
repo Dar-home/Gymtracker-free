@@ -24,6 +24,7 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -40,6 +41,7 @@ public class ExternalBackupPlugin extends Plugin {
     private static final String KEY_FOLDER_LABEL = "folderLabel";
     private static final String KEY_LAST_SAVED_MS = "lastSavedMs";
     private static final String DEFAULT_AUTOSAVE_NAME = "gymtracker-autosave.json";
+    private static final String ROTATION_PREFIX = "gymtracker-abc-backup-";
     private static final String TAG = "ExternalBackup";
 
     @PluginMethod
@@ -141,6 +143,135 @@ public class ExternalBackupPlugin extends Plugin {
             ret.put("existingContent", existingContent);
         }
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void readAutoBackup(PluginCall call) {
+        String content = null;
+        String filename = "";
+        String source = "";
+
+        // 1. Auto-backup nella cartella collegata (gymtracker-autosave.json)
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String treeUriStr = prefs.getString(KEY_TREE_URI, "");
+        if (treeUriStr != null && !treeUriStr.isEmpty()) {
+            Uri treeUri = Uri.parse(treeUriStr);
+            if (hasTreePermission(treeUri)) {
+                try {
+                    Uri doc = findChildDocument(treeUri, DEFAULT_AUTOSAVE_NAME);
+                    if (doc != null) {
+                        String text = readTextFromUri(doc);
+                        if (text != null && !text.trim().isEmpty()) {
+                            content = text;
+                            filename = DEFAULT_AUTOSAVE_NAME;
+                            source = "folder";
+                        }
+                    }
+                } catch (Throwable err) {
+                    Log.w(TAG, "Lettura auto-backup dalla cartella collegata non riuscita", err);
+                }
+            }
+        }
+
+        // 2. Fallback: Download/GymTracker/gymtracker-autosave.json oppure il backup ruotato più recente
+        if (content == null) {
+            try {
+                String[] candidate = readDownloadAutoBackup();
+                if (candidate != null) {
+                    content = candidate[0];
+                    filename = candidate[1];
+                    source = "downloads";
+                }
+            } catch (Throwable err) {
+                Log.w(TAG, "Lettura auto-backup da Download non riuscita", err);
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("found", content != null && !content.trim().isEmpty());
+        if (content != null) {
+            ret.put("content", content);
+            ret.put("filename", filename);
+            ret.put("source", source);
+        }
+        call.resolve(ret);
+    }
+
+    private String[] readDownloadAutoBackup() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            String relPath = Environment.DIRECTORY_DOWNLOADS + "/GymTracker/";
+            String[] proj = { MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME };
+            String sortOrder = MediaStore.Downloads.DATE_MODIFIED + " DESC, " + MediaStore.Downloads._ID + " DESC";
+            String[] queries = { "name", "prefix" };
+            for (String mode : queries) {
+                String sel;
+                String[] args;
+                if ("name".equals(mode)) {
+                    sel = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?";
+                    args = new String[] { DEFAULT_AUTOSAVE_NAME, relPath };
+                } else {
+                    sel = MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?";
+                    args = new String[] { ROTATION_PREFIX + "%", relPath };
+                }
+                try (Cursor c = cr.query(collection, proj, sel, args, sortOrder)) {
+                    if (c != null) {
+                        while (c.moveToNext()) {
+                            long id = c.getLong(0);
+                            String name = c.getString(1);
+                            Uri docUri = ContentUris.withAppendedId(collection, id);
+                            try {
+                                String text = readTextFromUri(docUri);
+                                if (text != null && !text.trim().isEmpty()) {
+                                    return new String[] { text, name != null ? name : DEFAULT_AUTOSAVE_NAME };
+                                }
+                            } catch (Throwable ignored) {
+                                // prova il file successivo
+                            }
+                        }
+                    }
+                } catch (Throwable err) {
+                    Log.w(TAG, "Query MediaStore backup non riuscita", err);
+                }
+            }
+            return null;
+        }
+
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File dir = new File(downloads, "GymTracker");
+        File autosave = new File(dir, DEFAULT_AUTOSAVE_NAME);
+        String text = tryReadFileText(autosave);
+        if (text != null) return new String[] { text, DEFAULT_AUTOSAVE_NAME };
+        File[] files = dir.listFiles();
+        if (files != null) {
+            List<File> backups = new ArrayList<>();
+            for (File f : files) {
+                if (f.isFile() && f.getName().startsWith(ROTATION_PREFIX)) backups.add(f);
+            }
+            Collections.sort(backups, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (File f : backups) {
+                String content = tryReadFileText(f);
+                if (content != null) return new String[] { content, f.getName() };
+            }
+        }
+        return null;
+    }
+
+    private String tryReadFileText(File file) {
+        if (file == null || !file.isFile()) return null;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = fis.read(buf)) != -1) {
+                baos.write(buf, 0, len);
+            }
+            String text = baos.toString("UTF-8");
+            return text.trim().isEmpty() ? null : text;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @PluginMethod

@@ -9,11 +9,19 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "2026-12-14.4";
+  const APP_BUILD = "1.1.0 (2026-12-16.1)";
   const HOLD_TO_EDIT_MS = 1500;
   const BACKUP_ROTATION_PREFIX = "gymtracker-abc-backup-";
   const BACKUP_ROTATION_KEEP = 3;
+  const BROWSER_BACKUP_KEEP = 3;
+  const BROWSER_BACKUP_MIN_INTERVAL_MS = 5 * 60 * 1000;
+  const DRAFT_STALE_MS = 30 * 86400000;
+  const HISTORY_ARCHIVE_AGE_MS = 365 * 86400000;
+  const STORAGE_WARN_RATIO = 0.75;
   let lastHoldEditHintAt = 0;
+  let idbPromise = null;
+  let browserBackupTimerId = null;
+  let lastStorageUsagePct = null;
 
   let state = null;
   let currentTab = "train";
@@ -21,6 +29,7 @@
   let selectedProgressMetric = "orm"; // "orm" | "maxWeight" | "volume"
   let weeklyScope = "week"; // "week" | "month" | "year" | "all"
   let selectedHistoryRoutine = "ALL";
+  let showArchivedHistory = false;
   const _initCalDate = new Date();
   let calendarYear = _initCalDate.getFullYear();
   let calendarMonth = _initCalDate.getMonth();
@@ -60,6 +69,30 @@
 
   function weightInputValue(value) {
     return String(value == null ? "" : value).trim().replace(".", ",");
+  }
+
+  function cloneJson(obj) {
+    return obj == null ? obj : JSON.parse(JSON.stringify(obj));
+  }
+
+  function isHoldToEditEnabled() {
+    return !(state && state.prefs && state.prefs.holdToEdit === false);
+  }
+
+  function prefersReducedMotion() {
+    return Boolean(global.matchMedia && global.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function downloadTextFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType || "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function formatInt(num) {
@@ -337,14 +370,50 @@
     };
   }
 
-  function showToast(msg, type, durationMs) {
+  function hideToast() {
+    const el = document.getElementById("toast");
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    if (el) el.classList.remove("show");
+  }
+
+  function showToast(msg, type, durationMs, action) {
     const el = document.getElementById("toast");
     if (!el) return;
-    el.textContent = msg;
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    el.innerHTML = "";
+    const msgSpan = document.createElement("span");
+    msgSpan.className = "toast-msg";
+    msgSpan.textContent = msg;
+    el.appendChild(msgSpan);
+    const hasAction = Boolean(action && typeof action.onClick === "function");
+    if (hasAction) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action";
+      btn.textContent = action.label || "Annulla";
+      btn.addEventListener("click", e => {
+        e.stopPropagation();
+        hideToast();
+        action.onClick();
+      });
+      el.appendChild(btn);
+    }
+    const role = type === "danger" ? "alert" : "status";
+    el.setAttribute("role", role);
+    el.setAttribute("aria-live", type === "danger" ? "assertive" : "polite");
+    el.setAttribute("aria-atomic", "true");
     el.className = "toast show" + (type === "success" ? " toast-success" : type === "danger" ? " toast-danger" : "");
-    if (toastTimer) clearTimeout(toastTimer);
-    const ms = Number(durationMs) > 0 ? Number(durationMs) : 2700;
-    toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+    const ms = Number(durationMs) > 0 ? Number(durationMs) : (hasAction ? 7000 : 2700);
+    toastTimer = setTimeout(() => {
+      el.classList.remove("show");
+      toastTimer = null;
+    }, ms);
   }
 
   function showRestCompletedToast() {
@@ -843,11 +912,15 @@
   /* ========================================================================
      BOZZE & CRASH RECOVERY
      ======================================================================== */
+  function touchDraft(draft) {
+    if (draft && typeof draft === "object") draft.updatedAt = Date.now();
+  }
+
   function getOrCreateDraft(routine) {
     if (!routine) return null;
     let draft = state.drafts[routine.id];
     if (!draft) {
-      draft = { exercises: {}, note: "" };
+      draft = { exercises: {}, note: "", updatedAt: Date.now() };
       state.drafts[routine.id] = draft;
     }
     let changed = false;
@@ -894,7 +967,10 @@
         changed = true;
       }
     }
-    if (changed) persist();
+    if (changed) {
+      touchDraft(draft);
+      persist();
+    }
     return draft;
   }
 
@@ -983,6 +1059,8 @@
             label: "Scarta",
             className: "btn-danger",
             onClick: () => {
+              const undoDraft = cloneJson(state.drafts[rec.routine.id] || null);
+              const undoSession = cloneJson(state.activeSession || {});
               delete state.drafts[rec.routine.id];
               T.closeRestTimer();
               T.resetSessionTimer();
@@ -991,7 +1069,19 @@
               persist();
               renderRecoveryBanner();
               renderCurrentTab();
-              showToast("Sessione in corso scartata");
+              showToast("Sessione in corso scartata", "success", 7000, {
+                label: "Annulla",
+                onClick: () => {
+                  if (undoDraft) state.drafts[rec.routine.id] = undoDraft;
+                  state.activeSession = undoSession;
+                  state.activeSession.routineId = rec.routine.id;
+                  recoveryBannerDismissed = false;
+                  persist();
+                  renderRecoveryBanner();
+                  renderCurrentTab();
+                  showToast("Sessione in corso ripristinata", "success");
+                }
+              });
             }
           }
         ]
@@ -1324,7 +1414,7 @@
     if (!el) return;
     hapticTap(10);
     if (typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
     }
     el.classList.remove("card-jump-highlight");
     void el.offsetWidth;
@@ -2794,8 +2884,13 @@
      ========================================================================== */
   function bindHoldToEditInput(inp) {
     if (!inp || inp.dataset.holdBound === "1") return;
-    inp.dataset.holdBound = "1";
     if (inp.disabled) return;
+    if (!isHoldToEditEnabled()) {
+      inp.readOnly = false;
+      inp.classList.remove("hold-locked", "hold-unlocked", "is-holding");
+      return;
+    }
+    inp.dataset.holdBound = "1";
 
     const stepper = typeof inp.closest === "function" ? inp.closest(".weight-stepper") : null;
     inp.readOnly = true;
@@ -3013,7 +3108,7 @@
             value: s.weight,
             placeholder: ex.defaultWeight > 0 ? ex.defaultWeight : "kg",
             stepDelta,
-            holdToEdit: true,
+            holdToEdit: isHoldToEditEnabled(),
             disabled: isLocked,
             ariaLabel: `Kg serie ${sIdx + 1}`
           })}
@@ -3025,7 +3120,7 @@
             isInt: true,
             compact: true,
             hideStepLabel: true,
-            holdToEdit: true,
+            holdToEdit: isHoldToEditEnabled(),
             disabled: isLocked,
             ariaLabel: `Reps serie ${sIdx + 1}`
           })}
@@ -3178,6 +3273,7 @@
     notesInput.value = draft.note || "";
     notesInput.oninput = () => {
       draft.note = notesInput.value;
+      touchDraft(draft);
       T.setActiveRoutineContext(routine.id);
       persist();
     };
@@ -3273,6 +3369,7 @@
                 <div class="ex-section-label">
                   <span>Compila Serie &amp; Parametri</span>
                 </div>
+                ${isHoldToEditEnabled() && !isLocked ? `<div class="hold-hint-line">Tieni premuto 1,5s su Kg/Reps per modificarli</div>` : ""}
                 <div class="ex-params-bar">
                   <button type="button" class="ex-param-slot js-edit-rest" data-ex-ids="${esc(rawEx.id)}" data-name="${esc(ex.name)}" title="Tocca per cambiare la durata del recupero">
                     <span class="ex-param-ico">⏱️</span>
@@ -3374,7 +3471,7 @@
                   value: sA.weight,
                   placeholder: ex1.defaultWeight > 0 ? ex1.defaultWeight : "kg",
                   stepDelta: stepA,
-                  holdToEdit: true,
+                  holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex1.name} giro ${rIdx + 1}`
                 })}
@@ -3386,7 +3483,7 @@
                   isInt: true,
                   compact: true,
                   hideStepLabel: true,
-                  holdToEdit: true,
+                  holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Reps ${ex1.name} giro ${rIdx + 1}`
                 })}
@@ -3408,7 +3505,7 @@
                   value: sB.weight,
                   placeholder: ex2.defaultWeight > 0 ? ex2.defaultWeight : "kg",
                   stepDelta: stepB,
-                  holdToEdit: true,
+                  holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex2.name} giro ${rIdx + 1}`
                 })}
@@ -3420,7 +3517,7 @@
                   isInt: true,
                   compact: true,
                   hideStepLabel: true,
-                  holdToEdit: true,
+                  holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Reps ${ex2.name} giro ${rIdx + 1}`
                 })}
@@ -3521,6 +3618,7 @@
             <div class="ex-section-label">
               <span>Compila Giri &amp; Parametri</span>
             </div>
+            ${isHoldToEditEnabled() && !isSsLocked ? `<div class="hold-hint-line">Tieni premuto 1,5s su Kg/Reps per modificarli</div>` : ""}
             <div class="ex-params-bar is-ss">
               <button type="button" class="btn-rest-pill js-edit-rest" data-ex-ids="${esc(ssLockIds)}" data-name="${esc(sharedLabel)}" title="Tocca per regolare la durata del recupero">
                 ⏱️ Rec <strong>${formatRestBadge(sharedRestSec)}</strong> ✎
@@ -3572,6 +3670,7 @@
       bindHoldToEditInput(rIn);
 
       function refreshSingleRow() {
+        touchDraft(draft);
         const s = draft.exercises[exId][setIdx];
         const orm = s.warmup ? 0 : S.calcEpley1RM(s.weight, s.reps);
         const vol = Math.round(S.parseNum(s.weight) * Math.round(S.parseNum(s.reps)));
@@ -3588,6 +3687,7 @@
           hapticTap(10);
           const s = draft.exercises[exId][setIdx];
           s.warmup = !s.warmup;
+          touchDraft(draft);
           persist();
           renderTrainView();
         });
@@ -3603,6 +3703,7 @@
       });
       rirIn.addEventListener("change", () => {
         draft.exercises[exId][setIdx].rir = rirIn.value;
+        touchDraft(draft);
         persist();
         if (draft.exercises[exId][setIdx].done) {
           updateLiveExerciseAdviceDOM(routine, draft, exId);
@@ -3676,6 +3777,7 @@
       bindHoldToEditInput(rB);
 
       function refreshPairRows() {
+        touchDraft(draft);
         const sA = draft.exercises[exAId][rIdx];
         const sB = draft.exercises[exBId][rIdx];
         const oA = S.calcEpley1RM(sA.weight, sA.reps);
@@ -3693,6 +3795,7 @@
       rA.addEventListener("input", () => { draft.exercises[exAId][rIdx].reps = rA.value; refreshPairRows(); });
       rirA.addEventListener("change", () => {
         draft.exercises[exAId][rIdx].rir = rirA.value;
+        touchDraft(draft);
         persist();
         updateLiveExerciseAdviceDOM(routine, draft, exAId);
       });
@@ -3701,6 +3804,7 @@
       rB.addEventListener("input", () => { draft.exercises[exBId][rIdx].reps = rB.value; refreshPairRows(); });
       rirB.addEventListener("change", () => {
         draft.exercises[exBId][rIdx].rir = rirB.value;
+        touchDraft(draft);
         persist();
         updateLiveExerciseAdviceDOM(routine, draft, exBId);
       });
@@ -3806,6 +3910,7 @@
             count++;
           }
         });
+        touchDraft(draft);
         persist();
         renderTrainView();
         showToast(count > 0 ? `Peso ${src.weight} kg applicato alle serie non completate` : "Nessuna serie da aggiornare");
@@ -3997,6 +4102,7 @@
           arr.push({ weight: prev.weight, reps: prev.reps, rir: prev.rir || "-", done: false });
           draft.exercises[exId] = arr;
         });
+        touchDraft(draft);
         persist();
         renderTrainView();
       });
@@ -4009,6 +4115,7 @@
         const prev = arr[arr.length - 1] || { weight: "", reps: "10", rir: "-" };
         arr.push({ weight: prev.weight, reps: prev.reps, rir: prev.rir || "-", done: false });
         draft.exercises[exId] = arr;
+        touchDraft(draft);
         persist();
         renderTrainView();
       });
@@ -4021,6 +4128,7 @@
         if (arr.length > 1) {
           arr.pop();
           draft.exercises[exId] = arr;
+          touchDraft(draft);
           persist();
           renderTrainView();
         }
@@ -4047,6 +4155,8 @@
           label: "Azzera Bozza",
           className: "btn-danger",
           onClick: () => {
+            const undoDraft = cloneJson(state.drafts[routine.id] || null);
+            const undoSession = cloneJson(state.activeSession || {});
             delete state.drafts[routine.id];
             T.closeRestTimer();
             T.resetSessionTimer();
@@ -4055,7 +4165,19 @@
             persist();
             renderRecoveryBanner();
             renderTrainView();
-            showToast("Bozza seduta azzerata");
+            showToast("Bozza seduta azzerata", "success", 7000, {
+              label: "Annulla",
+              onClick: () => {
+                if (undoDraft) state.drafts[routine.id] = undoDraft;
+                state.activeSession = undoSession;
+                state.activeSession.routineId = routine.id;
+                recoveryBannerDismissed = false;
+                persist();
+                renderRecoveryBanner();
+                renderTrainView();
+                showToast("Bozza ripristinata", "success");
+              }
+            });
           }
         }
       ]
@@ -4176,6 +4298,14 @@
     ` : "";
 
     const commitWorkoutSave = saveMode => {
+      const undoSnapshot = {
+        history: cloneJson(state.history),
+        drafts: cloneJson(state.drafts),
+        activeRoutineId: state.activeRoutineId,
+        activeSession: cloneJson(state.activeSession || {}),
+        selectedCalendarDateKey,
+        recoveryBannerDismissed
+      };
       const hVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSaveDurH").value)));
       const mVal = Math.max(0, Math.round(S.parseNum(document.getElementById("mSaveDurM").value)));
       const editedDurationSec = hVal * 3600 + mVal * 60;
@@ -4238,15 +4368,27 @@
       flushExternalAutoSync();
       renderRecoveryBanner();
       renderTrainView();
-      showToast(
-        saveMode === "update" && resumedTarget
-          ? "Seduta aggiornata nello storico!"
-          : (nextCycleRoutine
-            ? `Allenamento salvato! Prossima nel ciclo: ${nextCycleRoutine.name}`
-            : "Allenamento salvato nello storico!"),
-        "success",
-        nextCycleRoutine ? 3800 : 2800
-      );
+      const saveMsg = saveMode === "update" && resumedTarget
+        ? "Seduta aggiornata nello storico!"
+        : (nextCycleRoutine
+          ? `Allenamento salvato! Prossima nel ciclo: ${nextCycleRoutine.name}`
+          : "Allenamento salvato nello storico!");
+      showToast(saveMsg, "success", 7000, {
+        label: "Annulla",
+        onClick: () => {
+          state.history = undoSnapshot.history;
+          state.drafts = undoSnapshot.drafts;
+          state.activeRoutineId = undoSnapshot.activeRoutineId;
+          state.activeSession = undoSnapshot.activeSession;
+          selectedCalendarDateKey = undoSnapshot.selectedCalendarDateKey;
+          recoveryBannerDismissed = undoSnapshot.recoveryBannerDismissed;
+          T.closeRestTimer();
+          persist();
+          renderRecoveryBanner();
+          renderCurrentTab();
+          showToast("Salvataggio annullato: bozza seduta ripristinata", "success");
+        }
+      });
     };
 
     const modalButtons = resumedTarget
@@ -6848,7 +6990,11 @@
   function renderProgressSessionsHistory() {
     const filterEl = document.getElementById("historyFilterPills");
     const listEl = document.getElementById("progressSessionsList");
-    const sortedHistory = getSortedHistoryDesc();
+    const allSortedHistory = getSortedHistoryDesc();
+    const archivedSortedHistory = allSortedHistory.filter(s => s && s.archived);
+    const sortedHistory = showArchivedHistory
+      ? allSortedHistory
+      : allSortedHistory.filter(s => !s || !s.archived);
 
     if (filterEl) {
       if (!sortedHistory.length) {
@@ -6873,9 +7019,23 @@
     const filtered = selectedHistoryRoutine === "ALL"
       ? sortedHistory
       : sortedHistory.filter(s => s.routineName === selectedHistoryRoutine);
+    const archivedToggleHtml = archivedSortedHistory.length ? `
+      <div style="margin-top:10px; text-align:center;">
+        <button type="button" id="btnToggleArchivedHistory" class="btn btn-secondary btn-sm">
+          ${showArchivedHistory ? "Nascondi sedute archiviate" : `Mostra sedute archiviate (${archivedSortedHistory.length})`}
+        </button>
+      </div>
+    ` : "";
 
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="card empty-state">Lo storico delle sedute è vuoto.</div>`;
+      listEl.innerHTML = `<div class="card empty-state">Lo storico delle sedute è vuoto.</div>${archivedToggleHtml}`;
+      const toggleEmpty = document.getElementById("btnToggleArchivedHistory");
+      if (toggleEmpty) {
+        toggleEmpty.addEventListener("click", () => {
+          showArchivedHistory = !showArchivedHistory;
+          renderProgressSessionsHistory();
+        });
+      }
       return;
     }
 
@@ -6883,7 +7043,7 @@
       <div class="history-session-card" data-sid="${esc(sess.id)}">
         <button type="button" class="history-session-head js-toggle-sess">
           <div>
-            <div style="font-weight:800; font-size:0.95rem;">${esc(sess.routineName)}</div>
+            <div style="font-weight:800; font-size:0.95rem;">${esc(sess.routineName)}${sess.archived ? ` <span class="badge badge-skipped" style="margin-left:4px;">Archiviata</span>` : ""}</div>
             <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
               ${formatDateIT(sess.dateISO)} · ${sess.totalSets || 0} serie${sess.durationSec > 0 ? " · ⏱️ " + formatDuration(sess.durationSec) : ""}${sess.note ? " · 📝 Nota" : ""}
             </div>
@@ -6929,7 +7089,15 @@
           </div>
         </div>
       </div>
-    `).join("");
+    `).join("") + archivedToggleHtml;
+
+    const toggleArchivedBtn = document.getElementById("btnToggleArchivedHistory");
+    if (toggleArchivedBtn) {
+      toggleArchivedBtn.addEventListener("click", () => {
+        showArchivedHistory = !showArchivedHistory;
+        renderProgressSessionsHistory();
+      });
+    }
 
     listEl.querySelectorAll(".js-toggle-sess").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -7630,11 +7798,11 @@
     if (box) box.textContent = GOAL_DESCRIPTIONS[goal] || GOAL_DESCRIPTIONS.Misto;
   }
 
-  function markBackupDone() {
+  function markBackupDone(skipExternalSync) {
     if (!state || !state.prefs) return;
     state.prefs.lastBackupAt = Date.now();
     state.prefs.lastBackupReminderAt = 0;
-    persist();
+    persist(skipExternalSync === true);
     renderBackupStatus();
   }
 
@@ -7667,6 +7835,7 @@
     el.textContent = "Verifica spazio locale…";
     const lines = [];
     let persisted = null;
+    let usagePct = null;
 
     if (navigator.storage && typeof navigator.storage.estimate === "function") {
       try {
@@ -7675,8 +7844,12 @@
         const quota = Number(est.quota) || 0;
         if (quota > 0) {
           const pct = Math.min(100, (usage / quota) * 100);
+          usagePct = pct;
+          lastStorageUsagePct = pct;
           lines.push(`Spazio usato: ${formatBytes(usage)} su ${formatBytes(quota)} (${pct < 0.1 ? "<0,1" : formatDec(pct)}%).`);
-          if (pct >= 80) lines.push("⚠️ Spazio quasi esaurito: esporta un backup e libera dati.");
+          if (pct >= STORAGE_WARN_RATIO * 100) {
+            lines.push(`⚠️ Spazio oltre il ${Math.round(STORAGE_WARN_RATIO * 100)}%: esporta lo storico in CSV e archivia le sedute vecchie.`);
+          }
         } else {
           lines.push(`Spazio usato: ${formatBytes(usage)}.`);
         }
@@ -7711,6 +7884,124 @@
         ? "Archiviazione già protetta"
         : "Proteggi i dati dallo svuotamento automatico";
     }
+    renderStorageHealthActions(usagePct);
+  }
+
+  function getArchivableHistorySessions() {
+    const cutoff = Date.now() - HISTORY_ARCHIVE_AGE_MS;
+    return (state && Array.isArray(state.history) ? state.history : []).filter(sess => {
+      if (!sess || sess.archived) return false;
+      const t = new Date(sess.dateISO).getTime();
+      return Number.isFinite(t) && t < cutoff;
+    });
+  }
+
+  function renderStorageHealthActions(usagePct) {
+    const box = document.getElementById("storageHealthActions");
+    if (!box) return;
+    const pct = usagePct != null ? usagePct : lastStorageUsagePct;
+    const warn = pct != null && pct >= STORAGE_WARN_RATIO * 100;
+    const oldCount = getArchivableHistorySessions().length;
+    if (!warn && oldCount === 0) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    box.style.display = "flex";
+    box.innerHTML = `
+      ${warn ? `<div class="storage-health-line" style="color:#fde68a;">⚠️ Spazio locale oltre il ${Math.round(STORAGE_WARN_RATIO * 100)}%: esporta lo storico o archivia le sedute vecchie. Nessun dato viene cancellato automaticamente.</div>` : ""}
+      <button id="btnStorageExportCsv" class="btn btn-secondary btn-sm btn-block" type="button">
+        📊 Esporta Storico (.csv per Excel)
+      </button>
+      ${oldCount > 0 ? `<button id="btnArchiveOldHistory" class="btn btn-secondary btn-sm btn-block" type="button">
+        🗂️ Archivia sedute oltre 12 mesi (${oldCount})
+      </button>` : ""}
+    `;
+    const csvBtn = document.getElementById("btnStorageExportCsv");
+    if (csvBtn) csvBtn.addEventListener("click", exportHistoryCsv);
+    const archBtn = document.getElementById("btnArchiveOldHistory");
+    if (archBtn) archBtn.addEventListener("click", archiveOldHistorySessions);
+  }
+
+  function archiveOldHistorySessions() {
+    const targets = getArchivableHistorySessions();
+    if (!targets.length) {
+      showToast("Nessuna seduta più vecchia di 12 mesi da archiviare", "info");
+      return;
+    }
+    const prevFlags = targets.map(s => ({ id: s.id, archived: s.archived, archivedAt: s.archivedAt }));
+    const now = Date.now();
+    targets.forEach(s => {
+      s.archived = true;
+      s.archivedAt = now;
+    });
+    persist();
+    renderCurrentTab();
+    showToast(
+      `${targets.length} ${targets.length === 1 ? "seduta archiviata" : "sedute archiviate"} (dati conservati)`,
+      "success",
+      7000,
+      {
+        label: "Annulla",
+        onClick: () => {
+          prevFlags.forEach(flag => {
+            const sess = state.history.find(x => x.id === flag.id);
+            if (!sess) return;
+            if (flag.archived === undefined) delete sess.archived;
+            else sess.archived = flag.archived;
+            if (flag.archivedAt === undefined) delete sess.archivedAt;
+            else sess.archivedAt = flag.archivedAt;
+          });
+          persist();
+          renderCurrentTab();
+          showToast("Archiviazione annullata", "success");
+        }
+      }
+    );
+  }
+
+  function cleanupStaleDraftsOnStartup() {
+    if (!state || !state.drafts || typeof state.drafts !== "object") return 0;
+    const now = Date.now();
+    const removed = {};
+    Object.keys(state.drafts).forEach(rid => {
+      const d = state.drafts[rid];
+      if (!d || typeof d !== "object") return;
+      const exercises = d.exercises && typeof d.exercises === "object" ? d.exercises : {};
+      const hasDone = Object.keys(exercises).some(eid =>
+        Array.isArray(exercises[eid]) && exercises[eid].some(s => s && s.done)
+      );
+      if (hasDone) return; // preserva sempre le bozze con serie completate
+      const updatedAt = Number(d.updatedAt) || 0;
+      const routineExists = (state.routines || []).some(r => r.id === rid);
+      const stale = !routineExists || (updatedAt > 0 && now - updatedAt > DRAFT_STALE_MS);
+      if (!stale) return;
+      removed[rid] = cloneJson(d);
+      delete state.drafts[rid];
+    });
+    const ids = Object.keys(removed);
+    if (!ids.length) return 0;
+    persist(true);
+    renderRecoveryBanner();
+    renderTrainView();
+    showToast(
+      `${ids.length} ${ids.length === 1 ? "bozza inattiva rimossa" : "bozze inattive rimosse"} (oltre ${Math.round(DRAFT_STALE_MS / 86400000)} giorni senza serie completate)`,
+      "success",
+      7000,
+      {
+        label: "Annulla",
+        onClick: () => {
+          Object.keys(removed).forEach(rid => {
+            state.drafts[rid] = removed[rid];
+          });
+          persist(true);
+          renderRecoveryBanner();
+          renderTrainView();
+          showToast("Pulizia bozze annullata", "success");
+        }
+      }
+    );
+    return ids.length;
   }
 
   async function requestPersistentStorage() {
@@ -7823,6 +8114,137 @@
       : null;
   }
 
+  /* ------------------------------------------------------------------------
+     BACKUP LOCALI PWA/BROWSER (IndexedDB, rotazione esplicita max 3 copie)
+     ------------------------------------------------------------------------ */
+  function openBackupDb() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve, reject) => {
+      if (!global.indexedDB) {
+        reject(new Error("IndexedDB non supportata"));
+        return;
+      }
+      const req = global.indexedDB.open("gymtracker-abc-backups", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("backups")) {
+          const store = db.createObjectStore("backups", { keyPath: "id", autoIncrement: true });
+          store.createIndex("savedAt", "savedAt", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("IndexedDB non disponibile"));
+    }).catch(err => {
+      idbPromise = null;
+      throw err;
+    });
+    return idbPromise;
+  }
+
+  async function listBrowserBackups() {
+    const db = await openBackupDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("backups", "readonly");
+      const req = tx.objectStore("backups").getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result) ? req.result : [];
+        resolve(rows
+          .filter(b => b && typeof b.content === "string")
+          .sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0)));
+      };
+      req.onerror = () => reject(req.error || new Error("Lettura backup locali non riuscita"));
+    });
+  }
+
+  async function pruneBrowserBackups(keep) {
+    const limit = Math.max(1, Number(keep) || BROWSER_BACKUP_KEEP);
+    const all = await listBrowserBackups();
+    const excess = all.slice(limit);
+    if (!excess.length) return all;
+    const db = await openBackupDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("backups", "readwrite");
+      const store = tx.objectStore("backups");
+      excess.forEach(item => store.delete(item.id));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("Pulizia backup locali non riuscita"));
+      tx.onabort = () => reject(tx.error || new Error("Pulizia backup locali interrotta"));
+    });
+    return all.slice(0, limit);
+  }
+
+  async function saveBrowserBackup(content, filename) {
+    try {
+      const db = await openBackupDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("backups", "readwrite");
+        const store = tx.objectStore("backups");
+        store.add({
+          filename: filename || `gymtracker-abc-backup-${fileDateStamp()}.json`,
+          savedAt: Date.now(),
+          content
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Salvataggio backup locale non riuscito"));
+        tx.onabort = () => reject(tx.error || new Error("Salvataggio backup locale interrotto"));
+      });
+      return await pruneBrowserBackups(BROWSER_BACKUP_KEEP);
+    } catch (err) {
+      console.warn("Backup locale browser non disponibile:", err);
+      return null;
+    }
+  }
+
+  async function getLatestBrowserBackup() {
+    try {
+      const rows = await listBrowserBackups();
+      return rows[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function flushBrowserAutoBackup() {
+    if (getExternalBackupPlugin() || !hasMeaningfulBackupData()) return false;
+    const content = S.buildExportJsonString(state);
+    const filename = `gymtracker-abc-backup-${fileDateStamp()}.json`;
+    try {
+      const latest = await getLatestBrowserBackup();
+      if (latest) {
+        if (latest.content === content) return false;
+        if (Date.now() - (Number(latest.savedAt) || 0) < BROWSER_BACKUP_MIN_INTERVAL_MS) return false;
+      }
+    } catch { /* se IndexedDB non risponde, tenta comunque il salvataggio */ }
+    const saved = await saveBrowserBackup(content, filename);
+    if (saved) {
+      markBackupDone(true);
+      if (currentTab === "data") renderExternalBackupStatus();
+      return true;
+    }
+    return false;
+  }
+
+  async function restoreExternalAutoBackup() {
+    const ext = getExternalBackupPlugin();
+    if (ext && typeof ext.readAutoBackup === "function") {
+      try {
+        const res = await ext.readAutoBackup();
+        if (res && res.found && typeof res.content === "string" && res.content.trim()) {
+          processImportedJsonText(res.content);
+          return;
+        }
+      } catch (err) {
+        console.error("Lettura auto-backup esterno non riuscita:", err);
+      }
+    }
+    const latest = await getLatestBrowserBackup();
+    if (latest && typeof latest.content === "string" && latest.content.trim()) {
+      processImportedJsonText(latest.content);
+      return;
+    }
+    showToast("Nessun auto-backup trovato: usa Importa da file (.json)", "danger");
+  }
+
   function hasMeaningfulBackupData() {
     if (!state) return false;
     if (state.history && state.history.length > 0) return true;
@@ -7842,11 +8264,19 @@
   }
 
   function scheduleExternalAutoSync() {
-    if (!getExternalBackupPlugin() || !hasMeaningfulBackupData()) return;
-    if (extAutoSyncTimerId) clearTimeout(extAutoSyncTimerId);
-    extAutoSyncTimerId = setTimeout(() => {
-      extAutoSyncTimerId = null;
-      flushExternalAutoSync();
+    if (!hasMeaningfulBackupData()) return;
+    if (getExternalBackupPlugin()) {
+      if (extAutoSyncTimerId) clearTimeout(extAutoSyncTimerId);
+      extAutoSyncTimerId = setTimeout(() => {
+        extAutoSyncTimerId = null;
+        flushExternalAutoSync();
+      }, 3000);
+      return;
+    }
+    if (browserBackupTimerId) clearTimeout(browserBackupTimerId);
+    browserBackupTimerId = setTimeout(() => {
+      browserBackupTimerId = null;
+      flushBrowserAutoBackup();
     }, 3000);
   }
 
@@ -7870,7 +8300,7 @@
       });
       if (res && res.saved) {
         if (manualNotify) {
-          markBackupDone();
+          markBackupDone(true);
           renderExternalBackupStatus();
           showToast(`Copia salvata in ${res.path || "memoria esterna"}!`, "success");
         } else if (currentTab === "data") {
@@ -7901,9 +8331,23 @@
 
     const ext = getExternalBackupPlugin();
     if (!ext || typeof ext.getBackupFolderInfo !== "function") {
-      lineEl.innerHTML = "Su browser Web/PWA usa <strong>Esporta Backup (.json)</strong> qui sotto per salvare una copia fuori dall'app.";
       if (linkBtn) linkBtn.style.display = "none";
       if (unlinkBtn) unlinkBtn.style.display = "none";
+      let backups = [];
+      let available = true;
+      try {
+        backups = await listBrowserBackups();
+      } catch {
+        available = false;
+      }
+      const latest = backups[0];
+      const lastTxt = latest
+        ? `Ultimo backup locale: ${new Date(latest.savedAt).toLocaleString("it-IT")}.`
+        : "Nessun backup locale salvato nel browser.";
+      lineEl.innerHTML = `
+        <div>PWA/Browser: backup ruotati in locale in IndexedDB (massimo ${BROWSER_BACKUP_KEEP} copie, le piu vecchie vengono rimosse). ${esc(lastTxt)}</div>
+        <div>${available ? "Per una copia esterna usa Esporta Backup (.json) o Ripristina auto-backup esterno." : "IndexedDB non disponibile: usa Esporta Backup (.json)."}</div>
+      `;
       return;
     }
 
@@ -8005,6 +8449,8 @@
     if (autoApplyEl) autoApplyEl.checked = Boolean(state.prefs.autoApplyAdvice);
     const autoLockEl = document.getElementById("prefAutoLockCompleted");
     if (autoLockEl) autoLockEl.checked = Boolean(state.prefs.autoLockCompleted);
+    const holdEditEl = document.getElementById("prefHoldToEdit");
+    if (holdEditEl) holdEditEl.checked = state.prefs.holdToEdit !== false;
     const stepSel = document.getElementById("prefWeightStep");
     if (stepSel) stepSel.value = String(state.prefs.weightStep || 2.5);
     const goalSel = document.getElementById("prefTrainingGoal");
@@ -8097,7 +8543,7 @@
           rotationKeep: BACKUP_ROTATION_KEEP
         });
         if (res && res.saved) {
-          markBackupDone();
+          markBackupDone(true);
           renderExternalBackupStatus();
           showToast(`Backup salvato in ${res.path}!`, "success");
           return;
@@ -8115,8 +8561,10 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      markBackupDone();
-      showToast("File backup JSON scaricato!", "success");
+      await saveBrowserBackup(jsonStr, filename);
+      markBackupDone(true);
+      renderExternalBackupStatus();
+      showToast(`Backup JSON scaricato! Copia locale ruotata (max ${BROWSER_BACKUP_KEEP}).`, "success");
     } catch {
       showToast("Download non riuscito: usa 'Copia JSON negli appunti'", "danger");
     }
@@ -8127,7 +8575,7 @@
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(jsonStr);
-        markBackupDone();
+        markBackupDone(true);
         showToast("Backup JSON copiato negli appunti!", "success");
         return;
       }
@@ -8144,7 +8592,7 @@
       const ok = document.execCommand("copy");
       document.body.removeChild(ta);
       if (ok) {
-        markBackupDone();
+        markBackupDone(true);
         showToast("Backup JSON copiato negli appunti!", "success");
       } else {
         showToast("Copia non riuscita", "danger");
@@ -8185,57 +8633,115 @@
     };
   }
 
-  function processImportedJsonText(rawText) {
+  function formatBackupDate(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return "";
     try {
-      const migrated = S.parseAndMigrateBackup(rawText);
-      const activeSummary = summarizeImportedDraftSession(migrated);
-      const activeHtml = activeSummary ? `
-        <div class="pr-summary-box" style="margin-top:10px; background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.45); color:#bae6fd;">
-          ⏱️ <strong>Trovata sessione in corso</strong> (${esc(activeSummary.routineName)}):
-          ${activeSummary.doneSets} serie spuntate${activeSummary.timerSec > 0 ? " · timer " + formatDuration(activeSummary.timerSec) : ""}.
-          Ripartirai esattamente da quel punto!
-        </div>
-      ` : "";
-      openModal({
-        title: "Conferma Importazione",
-        bodyHtml: `
-          <p style="margin:0; color:var(--text-muted); font-size:0.9rem;">
-            Trovate <strong>${migrated.routines.length} schede</strong>, <strong>${migrated.catalog.length} esercizi in catalogo</strong> e <strong>${migrated.history.length} sedute storiche</strong>.
-            Confermando sostituirai i dati attualmente salvati su questo dispositivo.
-          </p>
-          ${activeHtml}
-        `,
-        buttons: [
-          { label: "Annulla", className: "btn-secondary" },
-          {
-            label: "Importa Ora",
-            className: "btn-primary",
-            onClick: () => {
-              T.cancelRestNotification();
-              state = migrated;
-              if (state.activeSession && state.activeSession.restTimer && state.activeSession.restTimer.active && state.activeSession.restTimer.endTimeMs <= Date.now()) {
-                state.activeSession.restTimer.isAlarming = false;
-              }
-              ensureValidRoutineIds();
-              syncRirVisibility();
-              recoveryBannerDismissed = false;
-              persist(true);
-              document.getElementById("pasteJsonInput").value = "";
-              renderRecoveryBanner();
-              if (activeSummary) {
-                switchTab("train");
-              } else {
-                renderCurrentTab();
-              }
-              syncScreenWakeLock();
-              showToast(activeSummary ? "Backup e sessione in corso ripristinati!" : "Backup importato con successo!", "success");
-            }
-          }
-        ]
+      return d.toLocaleString("it-IT", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
       });
     } catch {
-      showToast("Formato JSON non valido per GymTracker ABC", "danger");
+      return String(isoStr);
     }
+  }
+
+  function processImportedJsonText(rawText) {
+    let inspection;
+    try {
+      inspection = S.inspectBackup(rawText);
+    } catch (err) {
+      showToast(err && err.message ? err.message : "Formato JSON non valido per GymTracker ABC", "danger");
+      return;
+    }
+    const migrated = inspection.migrated;
+    const activeSummary = summarizeImportedDraftSession(migrated);
+    const activeHtml = activeSummary ? `
+      <div class="pr-summary-box" style="margin-top:10px; background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.45); color:#bae6fd;">
+        <strong>Sessione in corso trovata</strong> (${esc(activeSummary.routineName)}):
+        ${activeSummary.doneSets} serie spuntate${activeSummary.timerSec > 0 ? " · timer " + formatDuration(activeSummary.timerSec) : ""}.
+        Ripartirai da quel punto.
+      </div>
+    ` : "";
+    const checksumLabel = inspection.checksumStatus === "ok"
+      ? "Checksum verificato (fnv1a32)"
+      : "Backup legacy senza checksum";
+    const exportedLabel = inspection.exportedAt
+      ? formatBackupDate(inspection.exportedAt)
+      : "data non indicata";
+    const routinePreview = (migrated.routines || []).slice(0, 3)
+      .map(r => `<li>${esc(r.name)} (${(r.exercises || []).length} esercizi)</li>`).join("");
+    const olderCount = Math.max(0, (migrated.routines || []).length - 3);
+    const previousStateRaw = JSON.stringify(state);
+
+    openModal({
+      title: "Conferma Importazione",
+      bodyHtml: `
+        <div class="backup-preview-box">
+          <div><strong>Anteprima backup</strong></div>
+          <div>${esc(checksumLabel)} · Esportato: ${esc(exportedLabel)}</div>
+          <div>Schema sorgente: v${esc(inspection.sourceVersion != null ? inspection.sourceVersion : "?")}</div>
+        </div>
+        <p style="margin:10px 0 0; color:var(--text-muted); font-size:0.9rem;">
+          Trovate <strong>${migrated.routines.length} schede</strong>, <strong>${migrated.catalog.length} esercizi in catalogo</strong> e <strong>${migrated.history.length} sedute storiche</strong>.
+          Confermando sostituirai i dati attualmente salvati su questo dispositivo.
+        </p>
+        <ul style="margin:8px 0 0; padding-left:18px; font-size:0.82rem; color:var(--text);">
+          ${routinePreview}
+          ${olderCount ? `<li>...e altre ${olderCount} schede</li>` : ""}
+        </ul>
+        ${activeHtml}
+      `,
+      buttons: [
+        { label: "Annulla", className: "btn-secondary" },
+        {
+          label: "Importa Ora",
+          className: "btn-primary",
+          onClick: () => {
+            T.cancelRestNotification();
+            state = migrated;
+            if (state.activeSession && state.activeSession.restTimer && state.activeSession.restTimer.active && state.activeSession.restTimer.endTimeMs <= Date.now()) {
+              state.activeSession.restTimer.isAlarming = false;
+            }
+            ensureValidRoutineIds();
+            syncRirVisibility();
+            recoveryBannerDismissed = false;
+            persist(true);
+            document.getElementById("pasteJsonInput").value = "";
+            renderRecoveryBanner();
+            if (activeSummary) {
+              switchTab("train");
+            } else {
+              renderCurrentTab();
+            }
+            syncScreenWakeLock();
+            showToast(activeSummary ? "Backup e sessione in corso ripristinati!" : "Backup importato con successo!", "success", 7000, {
+              label: "Annulla",
+              onClick: () => {
+                try {
+                  state = JSON.parse(previousStateRaw);
+                  ensureValidRoutineIds();
+                  syncRirVisibility();
+                  recoveryBannerDismissed = false;
+                  persist();
+                  renderRecoveryBanner();
+                  renderCurrentTab();
+                  syncScreenWakeLock();
+                  showToast("Importazione annullata: dati precedenti ripristinati", "success");
+                } catch (err) {
+                  console.error("Ripristino dati precedenti non riuscito:", err);
+                  showToast("Ripristino dati precedenti non riuscito", "danger");
+                }
+              }
+            });
+          }
+        }
+      ]
+    });
   }
 
   /* ========================================================================
@@ -8613,6 +9119,21 @@
       });
     }
 
+    const holdEditToggle = document.getElementById("prefHoldToEdit");
+    if (holdEditToggle) {
+      holdEditToggle.addEventListener("change", e => {
+        state.prefs.holdToEdit = e.target.checked;
+        persist();
+        renderTrainView();
+        showToast(
+          e.target.checked
+            ? "Protezione modifiche attiva: tieni premuto 1,5s su Kg/Reps"
+            : "Protezione modifiche spenta: Kg/Reps modificabili con un tocco",
+          "success"
+        );
+      });
+    }
+
     const stepSel = document.getElementById("prefWeightStep");
     if (stepSel) {
       stepSel.addEventListener("change", e => {
@@ -8694,6 +9215,9 @@
     const restoreExtBtn = document.getElementById("btnRestoreExtFile");
     if (restoreExtBtn) restoreExtBtn.addEventListener("click", triggerPickFileImport);
 
+    const restoreAutoBackupBtn = document.getElementById("btnRestoreAutoBackup");
+    if (restoreAutoBackupBtn) restoreAutoBackupBtn.addEventListener("click", restoreExternalAutoBackup);
+
     const unlinkExtBtn = document.getElementById("btnUnlinkExtFolder");
     if (unlinkExtBtn) {
       unlinkExtBtn.addEventListener("click", async () => {
@@ -8742,6 +9266,14 @@
             label: "Ripristina A-B-C",
             className: "btn-danger",
             onClick: () => {
+              const undoSnapshot = {
+                routines: cloneJson(state.routines),
+                activeRoutineId: state.activeRoutineId,
+                manageRoutineId: state.manageRoutineId,
+                drafts: cloneJson(state.drafts),
+                activeSession: cloneJson(state.activeSession || {}),
+                recoveryBannerDismissed
+              };
               state.routines = S.getDefaultRoutines();
               state.activeRoutineId = state.routines[0].id;
               state.manageRoutineId = state.routines[0].id;
@@ -8753,7 +9285,21 @@
               persist();
               renderRecoveryBanner();
               renderDataView();
-              showToast("Schede A-B-C originali ripristinate!", "success");
+              showToast("Schede A-B-C originali ripristinate!", "success", 7000, {
+                label: "Annulla",
+                onClick: () => {
+                  state.routines = undoSnapshot.routines;
+                  state.activeRoutineId = undoSnapshot.activeRoutineId;
+                  state.manageRoutineId = undoSnapshot.manageRoutineId;
+                  state.drafts = undoSnapshot.drafts;
+                  state.activeSession = undoSnapshot.activeSession;
+                  recoveryBannerDismissed = undoSnapshot.recoveryBannerDismissed;
+                  persist();
+                  renderRecoveryBanner();
+                  renderCurrentTab();
+                  showToast("Ripristino annullato: schede precedenti ripristinate", "success");
+                }
+              });
             }
           }
         ]
@@ -8767,6 +9313,7 @@
         syncScreenWakeLock();
       } else {
         flushExternalAutoSync(false);
+        if (!getExternalBackupPlugin()) flushBrowserAutoBackup();
       }
     });
   }
@@ -8839,6 +9386,7 @@
       navigator.storage.persist().catch(() => {});
     }
     setTimeout(maybeRemindBackup, 1600);
+    setTimeout(cleanupStaleDraftsOnStartup, 900);
 
     if (T.getCapacitorLocalNotifications()) {
       const pill = document.getElementById("headerStatusPill");

@@ -15,7 +15,14 @@ Al primo avvio su Android 13+, consenti le **Notifiche** (e nelle impostazioni a
 ## Compilazione locale (opzionale, se hai Java 21 + Android SDK)
 ```bash
 npm install
+npm test
 npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
 L'APK verrà generato in `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Test automatici e tracciamento build
+
+- `npm test` esegue tutti i test Node in `tests/` (`tests/run_all.js`); la CI li esegue prima della build APK.
+- Le modifiche principali sono elencate in [`CHANGELOG.md`](CHANGELOG.md).
+- Ogni rilascio è marcato con un tag Git `v<versione>-build<versionCode>` per collegare APK, build e changelog.

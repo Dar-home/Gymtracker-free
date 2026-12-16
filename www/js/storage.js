@@ -857,6 +857,7 @@
       persistentNotchPill: true,
       wakeLock: true,
       useRirInAdvice: true,
+      holdToEdit: true,
       explanationLevel: "intermediate",
       autoApplyAdvice: false,
       autoLockCompleted: false,
@@ -1057,7 +1058,7 @@
           sets
         };
       });
-      return {
+      const normalizedSess = {
         id: sess.id || uid("sess"),
         dateISO: sess.dateISO || new Date().toISOString(),
         routineId: sess.routineId || null,
@@ -1069,6 +1070,12 @@
         note: String(sess.note || ""),
         exercises: exList
       };
+      if (sess.archived === true) {
+        normalizedSess.archived = true;
+        const archivedAt = Number(sess.archivedAt) || 0;
+        if (archivedAt > 0) normalizedSess.archivedAt = archivedAt;
+      }
+      return normalizedSess;
     });
 
     const activeSessRaw = raw.activeSession || {};
@@ -1097,6 +1104,7 @@
     prefs.defaultProgressionMethod = TRAINING_METHODS[prefs.defaultProgressionMethod] ? prefs.defaultProgressionMethod : "auto";
     prefs.consolidationMode = CONSOLIDATION_MODES[prefs.consolidationMode] ? prefs.consolidationMode : "balanced";
     prefs.includeIndirectVolume = prefs.includeIndirectVolume !== false;
+    prefs.holdToEdit = prefs.holdToEdit !== false;
     prefs.routineCycleEnabled = Boolean(prefs.routineCycleEnabled);
     prefs.routineCycleIds = Array.isArray(prefs.routineCycleIds)
       ? prefs.routineCycleIds.filter((id, idx, arr) => typeof id === "string" && id && arr.indexOf(id) === idx)
@@ -1305,22 +1313,72 @@
     return updated;
   }
 
+  function computeBackupChecksum(data) {
+    const text = JSON.stringify(data);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return "fnv1a32:" + hash.toString(16).padStart(8, "0");
+  }
+
   function buildExportJsonString(state) {
+    const payload = state;
     return JSON.stringify({
       app: "GymTracker ABC",
       version: SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
-      data: state
+      checksumAlgorithm: "fnv1a32",
+      checksum: computeBackupChecksum(payload),
+      data: payload
     }, null, 2);
   }
 
-  function parseAndMigrateBackup(rawText) {
-    const parsed = JSON.parse(rawText);
-    const payload = parsed && parsed.data ? parsed.data : parsed;
-    if (!payload || !Array.isArray(payload.routines) || payload.routines.length === 0) {
+  function inspectBackup(rawText) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      throw new Error("Formato JSON non valido per GymTracker ABC");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Struttura JSON non valida");
     }
-    return migrateState(payload);
+    const payload = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)
+      ? parsed.data
+      : parsed;
+    if (!payload || !Array.isArray(payload.routines) || payload.routines.length === 0) {
+      throw new Error("Struttura JSON non valida: schede mancanti");
+    }
+    if (payload.history != null && !Array.isArray(payload.history)) {
+      throw new Error("Struttura JSON non valida: storico non valido");
+    }
+    if (payload.drafts != null && (typeof payload.drafts !== "object" || Array.isArray(payload.drafts))) {
+      throw new Error("Struttura JSON non valida: bozze non valide");
+    }
+    if (payload.prefs != null && (typeof payload.prefs !== "object" || Array.isArray(payload.prefs))) {
+      throw new Error("Struttura JSON non valida: preferenze non valide");
+    }
+    // Se il backup dichiara un checksum, deve corrispondere esattamente ai dati.
+    let checksumStatus = "legacy";
+    if (Object.prototype.hasOwnProperty.call(parsed, "checksum") && parsed.checksum != null) {
+      if (typeof parsed.checksum !== "string" || computeBackupChecksum(payload) !== parsed.checksum) {
+        throw new Error("Checksum non valido: il backup è stato modificato o danneggiato");
+      }
+      checksumStatus = "ok";
+    }
+    const migrated = migrateState(payload);
+    return {
+      migrated,
+      exportedAt: typeof parsed.exportedAt === "string" ? parsed.exportedAt : "",
+      checksumStatus,
+      sourceVersion: parsed.version != null ? parsed.version : (payload.schemaVersion != null ? payload.schemaVersion : null)
+    };
+  }
+
+  function parseAndMigrateBackup(rawText) {
+    return inspectBackup(rawText).migrated;
   }
 
   global.GymStorage = {
@@ -1361,7 +1419,9 @@
     getRecoveryData,
     saveState,
     syncCatalogItemReferences,
+    computeBackupChecksum,
     buildExportJsonString,
+    inspectBackup,
     parseAndMigrateBackup
   };
 })(window);
