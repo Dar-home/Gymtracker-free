@@ -2,6 +2,13 @@
 
 Tutte le versioni tracciabili dell'APK e della PWA. Il numero di build coincide con `android/app/build.gradle` (`versionCode`), con `APP_BUILD` in `www/js/app.js` e con il tag Git `v<versione>-build<versionCode>`.
 
+## [1.1.1] — 2026-12-16 — Build 3
+
+- `versionCode` 3, `versionName` 1.1.1, `APP_BUILD` `1.1.1 (2026-12-16.1)`, cache service worker `gymtracker-abc-v34`.
+- **Long-press più affidabile**: piccoli movimenti del dito (fino a ~26px) non annullano più la pressione di 1,5s; i campi bloccati non aprono focus/selezione nativa al tocco breve.
+- **Modifica mobile**: allo sblocco il valore viene selezionato (anche su touch), così la digitazione lo sostituisce subito invece di accodarsi; il focus resta attivo dopo il rilascio.
+- **Scorrimento**: trascinando su un campo bloccato la pagina scorre comunque, senza sbloccare il campo.
+
 ## [1.1.0] — 2026-12-16 — Build 2
 
 - `versionCode` 2, `versionName` 1.1.0, `APP_BUILD` `1.1.0 (2026-12-16.1)`, cache service worker `gymtracker-abc-v33`.

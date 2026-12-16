@@ -9,7 +9,7 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "1.1.0 (2026-12-16.1)";
+  const APP_BUILD = "1.1.1 (2026-12-16.1)";
   const HOLD_TO_EDIT_MS = 1500;
   const BACKUP_ROTATION_PREFIX = "gymtracker-abc-backup-";
   const BACKUP_ROTATION_KEEP = 3;
@@ -2902,7 +2902,9 @@
     let pointerId = null;
     let startX = 0;
     let startY = 0;
+    let lastY = 0;
     let moved = false;
+    let scrolling = false;
     let unlockedByHold = false;
     let keyTimer = null;
 
@@ -2926,6 +2928,20 @@
       showToast("Tieni premuto 1,5 secondi sul valore per modificarlo", "info", 2200);
     };
 
+    const selectInputText = () => {
+      if (typeof inp.select !== "function") return;
+      try { inp.select(); } catch { /* selezione non supportata */ }
+    };
+
+    const focusAndSelect = () => {
+      try {
+        inp.focus({ preventScroll: true });
+      } catch {
+        try { inp.focus(); } catch { /* ignorato */ }
+      }
+      selectInputText();
+    };
+
     const unlock = () => {
       if (inp.disabled) return;
       clearPointerHold();
@@ -2934,15 +2950,7 @@
       inp.classList.remove("hold-locked");
       inp.classList.add("hold-unlocked");
       hapticTap(20);
-      try {
-        inp.focus({ preventScroll: true });
-      } catch {
-        try { inp.focus(); } catch { /* ignorato */ }
-      }
-      const finePointer = !global.matchMedia || global.matchMedia("(pointer: fine)").matches;
-      if (finePointer && typeof inp.select === "function") {
-        try { inp.select(); } catch { /* selezione non supportata */ }
-      }
+      focusAndSelect();
     };
 
     const relock = () => {
@@ -2954,13 +2962,18 @@
       if (stepper) stepper.classList.remove("is-holding");
     };
 
+    const HOLD_MOVE_TOLERANCE_PX = 26;
     inp.addEventListener("pointerdown", e => {
       if (inp.disabled || !inp.readOnly) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
+      // Evita focus/selection nativi mentre il campo è bloccato: il tap breve non apre la tastiera.
+      if (e.cancelable) e.preventDefault();
       pointerId = e.pointerId != null ? e.pointerId : null;
       startX = Number(e.clientX) || 0;
       startY = Number(e.clientY) || 0;
+      lastY = startY;
       moved = false;
+      scrolling = false;
       unlockedByHold = false;
       clearPointerHold();
       setHolding(true);
@@ -2968,11 +2981,27 @@
     });
 
     inp.addEventListener("pointermove", e => {
-      if (!pointerTimer) return;
       if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) return;
-      if (Math.hypot((Number(e.clientX) || 0) - startX, (Number(e.clientY) || 0) - startY) > 10) {
-        moved = true;
-        clearPointerHold();
+      const cx = Number(e.clientX) || 0;
+      const cy = Number(e.clientY) || 0;
+      if (pointerTimer) {
+        if (Math.hypot(cx - startX, cy - startY) > HOLD_MOVE_TOLERANCE_PX) {
+          moved = true;
+          clearPointerHold();
+          scrolling = e.pointerType !== "mouse" && inp.readOnly;
+        } else {
+          lastY = cy;
+        }
+        return;
+      }
+      // touch-action: none sul campo bloccato: se l'utente trascina per scorrere,
+      // riproduciamo lo scroll verticale della pagina.
+      if (scrolling) {
+        const dy = lastY - cy;
+        lastY = cy;
+        if (dy !== 0 && typeof global.scrollBy === "function") global.scrollBy(0, dy);
+      } else {
+        lastY = cy;
       }
     });
 
@@ -2981,11 +3010,12 @@
       const hadTimer = Boolean(pointerTimer);
       clearPointerHold();
       pointerId = null;
+      scrolling = false;
       if (hadTimer && !moved && e && e.type === "pointerup") showHoldHint();
       if (!inp.readOnly && unlockedByHold && e && e.type === "pointerup") {
-        // Su mobile il focus chiesto dentro un timer può non aprire la tastiera:
-        // lo richiediamo anche qui, dentro il gesto dell'utente.
-        try { inp.focus({ preventScroll: true }); } catch { /* ignorato */ }
+        // Su mobile il focus/select chiesto dentro un timer può non aprire la tastiera:
+        // li richiediamo anche qui, dentro il gesto dell'utente.
+        focusAndSelect();
       }
     };
 
@@ -3004,7 +3034,9 @@
         return;
       }
       if (unlockedByHold) {
-        try { inp.focus({ preventScroll: true }); } catch { /* ignorato */ }
+        // Mantiene il valore selezionato così la digitazione lo sostituisce subito.
+        e.preventDefault();
+        focusAndSelect();
       }
     });
 
