@@ -45,7 +45,7 @@ try {
   localStorage.clear();
   localStorage.setItem("gymtracker_abc_v2", JSON.stringify(seed));
   const migrated = S.loadState();
-  assert.equal(migrated.schemaVersion, 3);
+  assert.equal(migrated.schemaVersion, 4);
   assert.equal(localStorage.getItem("gymtracker_abc_v2"), null, "v2 vecchio rimosso");
   assert.ok(localStorage.getItem("gymtracker_abc_v3"), "v3 salvato");
 

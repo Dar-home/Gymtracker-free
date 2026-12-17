@@ -1,5 +1,5 @@
 /* ==========================================================================
-   GYMTRACKER ABC — LAYER PERSISTENZA, CATALOGO E MIGRAZIONE SCHEMA V3
+   GYMTRACKER ABC — LAYER PERSISTENZA, CATALOGO E MIGRAZIONE SCHEMA V4
    ========================================================================== */
 (function (global) {
   "use strict";
@@ -10,7 +10,9 @@
   const RECOVERY_KEY_LATEST = RECOVERY_KEY_PREFIX + "latest";
   const MAX_RECOVERY_COPIES = 1;
   const CATALOG_IMPORT_MAX = 2000;
-  const SCHEMA_VERSION = 3;
+  const SCHEMA_VERSION = 4;
+  const DEFAULT_LAT_MAX_WEIGHT = 100;
+  const MAX_MACHINE_WEIGHT_KG = 2000;
   let lastLoadError = null;
   const RIR_OPTIONS = ["-", "0", "1", "2", "3+"];
   const WEIGHT_STEP_PRESETS = [0.5, 1, 2, 2.5, 5, 10];
@@ -310,7 +312,7 @@
   function getDefaultCatalog() {
     return [
       { id: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", defaultRestSec: 180, defaultStimulus: "Forza", note: "" },
-      { id: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", defaultRestSec: 150, defaultStimulus: "Forza", note: "Testa i 90 kg" },
+      { id: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", defaultRestSec: 150, defaultStimulus: "Forza", maxWeight: 100, note: "Testa i 90 kg" },
       { id: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", defaultRestSec: 120, defaultStimulus: "Ipertrofia", note: "65–70 kg" },
       { id: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", defaultRestSec: 90, defaultStimulus: "Ipertrofia", note: "" },
       { id: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", defaultRestSec: 90, defaultStimulus: "Ipertrofia", note: "" },
@@ -332,6 +334,40 @@
       { id: "cat_curl_martello", name: "Curl a martello al cavo (corda)", muscleGroup: "Bicipiti", defaultRestSec: 90, defaultStimulus: "Ipertrofia", note: "" },
       { id: "cat_pushdown_corda", name: "Pushdown tricipiti con corda", muscleGroup: "Tricipiti", defaultRestSec: 90, defaultStimulus: "Ipertrofia", note: "20–22.5 kg" }
     ];
+  }
+
+  function normalizeMaxWeight(value) {
+    const n = parseNum(value);
+    if (!(n > 0)) return null;
+    return Math.round(Math.min(MAX_MACHINE_WEIGHT_KG, n) * 100) / 100;
+  }
+
+  function isLatMachineName(name) {
+    const n = normalizeName(name);
+    return n.startsWith("lat machine") || n.startsWith("latmachine");
+  }
+
+  function getDefaultCatalogMaxWeight(c) {
+    if (!c) return null;
+    if (c.id === "cat_lat_machine") return DEFAULT_LAT_MAX_WEIGHT;
+    return isLatMachineName(c.name) ? DEFAULT_LAT_MAX_WEIGHT : null;
+  }
+
+  /**
+   * Peso massimo macchina (kg) per un esercizio o voce di catalogo.
+   * - Un valore esplicito (anche null) vince sempre: null = nessun limite.
+   * - Solo in assenza del campo (legacy) si eredita il default della Lat Machine.
+   */
+  function getExerciseMaxWeight(exOrMuscle, name) {
+    if (exOrMuscle && typeof exOrMuscle === "object") {
+      if (Object.prototype.hasOwnProperty.call(exOrMuscle, "maxWeight")) {
+        return normalizeMaxWeight(exOrMuscle.maxWeight);
+      }
+      if (exOrMuscle.catalogId === "cat_lat_machine") return DEFAULT_LAT_MAX_WEIGHT;
+      if (isLatMachineName(exOrMuscle.name || name)) return DEFAULT_LAT_MAX_WEIGHT;
+      return null;
+    }
+    return isLatMachineName(name) ? DEFAULT_LAT_MAX_WEIGHT : null;
   }
 
   function normalizeHeaderKey(value) {
@@ -432,6 +468,7 @@
     const defaultRestSec = Math.min(600, Math.max(10, restNum || 90));
     const stepNum = parseNum(raw.weightStep);
     const weightStep = stepNum >= 0.25 ? Math.min(50, Math.round(stepNum * 100) / 100) : null;
+    const maxWeight = normalizeMaxWeight(raw.maxWeight);
 
     return {
       name,
@@ -439,6 +476,7 @@
       defaultStimulus,
       defaultRestSec,
       weightStep,
+      maxWeight,
       note: stripCsvFormulaGuard(raw.note).slice(0, 200)
     };
   }
@@ -516,6 +554,7 @@
           defaultStimulus: pickFirst(raw, ["defaultStimulus", "stimulus", "stimolo", "focus"]),
           defaultRestSec: pickFirst(raw, ["defaultRestSec", "restSec", "rest", "recupero"]),
           weightStep: pickFirst(raw, ["weightStep", "stepKg", "step", "incremento"]),
+          maxWeight: pickFirst(raw, ["maxWeight", "maxWeightKg", "maxKg", "pesoMassimo", "pesoMassimoKg", "pesomassimo", "limitePeso"]),
           note: pickFirst(raw, ["note", "nota", "notes"])
         }, `Riga ${idx + 1}`);
       });
@@ -531,6 +570,7 @@
       muscle: ["gruppo", "gruppomuscolare", "muscle", "musclegroup", "distretto", "categoria"],
       stimulus: ["stimolo", "stimulus", "focus", "tipo", "obiettivo"],
       step: ["stepkg", "step", "incremento", "incrementokg", "weightstep"],
+      max: ["pesomassimokg", "pesomassimo", "maxweight", "maxweightkg", "maxkg", "limite", "limitekg", "pesomax", "pesomaxkg"],
       rest: ["recupero", "recuperos", "rest", "restsec", "recuperosecondi", "secondi", "restseconds", "riposo"],
       note: ["note", "nota", "notes", "commento", "annotazioni"]
     };
@@ -566,6 +606,7 @@
         defaultStimulus: headerMap.stimulus != null ? row[headerMap.stimulus] : "",
         defaultRestSec: headerMap.rest != null ? row[headerMap.rest] : "",
         weightStep: headerMap.step != null ? row[headerMap.step] : "",
+        maxWeight: headerMap.max != null ? row[headerMap.max] : "",
         note: headerMap.note != null ? row[headerMap.note] : ""
       }, `Riga ${i + 1}`);
     }
@@ -581,19 +622,21 @@
   }
 
   function buildCatalogCsv(catalog) {
-    const rows = [["Nome", "Gruppo muscolare", "Stimolo", "Step (kg)", "Recupero (s)", "Note"]];
+    const rows = [["Nome", "Gruppo muscolare", "Stimolo", "Step (kg)", "Recupero (s)", "Note", "Peso massimo (kg)"]];
     (catalog || [])
       .slice()
       .sort((a, b) => String(a.name).localeCompare(String(b.name), "it"))
       .forEach(c => {
         const step = parseNum(c.weightStep);
+        const maxW = getExerciseMaxWeight(c);
         rows.push([
           c.name,
           c.muscleGroup,
           c.defaultStimulus || "Ipertrofia",
           step > 0 ? String(Math.round(step * 100) / 100).replace(".", ",") : "",
           c.defaultRestSec || 90,
-          c.note || ""
+          c.note || "",
+          maxW > 0 ? String(maxW).replace(".", ",") : ""
         ]);
       });
     return "\uFEFF" + rows.map(r => r.map(csvCell).join(";")).join("\r\n") + "\r\n";
@@ -608,7 +651,7 @@
         stimulus: "Misto",
         exercises: [
           { id: "ex_a1", catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–6", defaultWeight: 170, restSec: 180, supersetGroupId: null, note: "" },
-          { id: "ex_a2", catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–7", defaultWeight: 85, restSec: 150, supersetGroupId: null, note: "Testa i 90 kg" },
+          { id: "ex_a2", catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–7", defaultWeight: 85, restSec: 150, maxWeight: 100, supersetGroupId: null, note: "Testa i 90 kg" },
           { id: "ex_a3", catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 65, restSec: 120, supersetGroupId: null, note: "65–70 kg" },
           { id: "ex_a4", catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 65, restSec: 90, supersetGroupId: null, note: "" },
           { id: "ex_a5", catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 60, restSec: 90, supersetGroupId: null, note: "" },
@@ -664,7 +707,7 @@
           stimulus: "Forza",
           exercises: [
             { id: uid("ex"), catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "4–6", defaultWeight: 180, restSec: 180, supersetGroupId: null, note: "Carico alto, fermo in buca controllato" },
-            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "4–6", defaultWeight: 90, restSec: 165, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "4–6", defaultWeight: 90, restSec: 165, maxWeight: 100, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–6", defaultWeight: 72.5, restSec: 150, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "6–8", defaultWeight: 65, restSec: 150, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_crunch", name: "Crunch al cavo / Abdominal Machine", muscleGroup: "Core", focus: "Core", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 60, supersetGroupId: null, note: "Stabilità core" }
@@ -712,7 +755,7 @@
           exercises: [
             { id: uid("ex"), catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 4, repsTarget: "10–12", defaultWeight: 150, restSec: 105, supersetGroupId: null, note: "Controllo eccentrico 3s" },
             { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–12", defaultWeight: 62.5, restSec: 90, supersetGroupId: null, note: "" },
-            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 75, restSec: 90, supersetGroupId: null, note: "" },
+            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 75, restSec: 90, maxWeight: 100, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 60, restSec: 75, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 75, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 4, repsTarget: "12–15", defaultWeight: 8, restSec: 60, supersetGroupId: null, note: "" },
@@ -767,7 +810,7 @@
           stimulus: "Misto",
           exercises: [
             { id: uid("ex"), catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "4–6", defaultWeight: 180, restSec: 180, supersetGroupId: null, note: "Serie 1 Top-Set pesante, Serie 2–4 Back-Off −10% × 8 rip." },
-            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 90, restSec: 150, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
+            { id: uid("ex"), catalogId: "cat_lat_machine", name: "Lat Machine (presa avanti)", muscleGroup: "Schiena", focus: "Forza", stimulus: "Forza", progressionMethod: "top_backoff", sets: 4, repsTarget: "5–6", defaultWeight: 90, restSec: 150, maxWeight: 100, supersetGroupId: null, note: "Top-Set + Back-Off −10%" },
             { id: uid("ex"), catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "8–12", defaultWeight: 65, restSec: 120, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "dynamic_double", sets: 3, repsTarget: "10–12", defaultWeight: 62.5, restSec: 105, supersetGroupId: null, note: "" },
             { id: uid("ex"), catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", progressionMethod: "rep_goal", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
@@ -898,6 +941,9 @@
         : inferMuscleGroup(opts.name, opts.focus),
       defaultRestSec: Math.max(10, parseInt(opts.restSec, 10) || 90),
       defaultStimulus: opts.stimulus || inferStimulus(opts.focus),
+      maxWeight: opts.maxWeight !== undefined
+        ? normalizeMaxWeight(opts.maxWeight)
+        : getDefaultCatalogMaxWeight({ id: opts.catalogId, name: opts.name }),
       note: opts.note || ""
     };
     catalog.push(entry);
@@ -946,7 +992,7 @@
   }
 
   /**
-   * Migra in modo sicuro qualunque stato (v2 o v3) verso schemaVersion 3 senza perdere dati.
+   * Migra in modo sicuro qualunque stato (v2 o v3) verso lo schema corrente senza perdere dati.
    */
   function migrateState(raw) {
     const baseRoutines = getDefaultRoutines();
@@ -976,6 +1022,9 @@
             defaultRestSec: Math.max(10, parseInt(c.defaultRestSec, 10) || 90),
             defaultStimulus: c.defaultStimulus === "Forza" ? "Forza" : "Ipertrofia",
             weightStep: customStep > 0 ? Math.round(customStep * 100) / 100 : null,
+            maxWeight: Object.prototype.hasOwnProperty.call(c, "maxWeight")
+              ? normalizeMaxWeight(c.maxWeight)
+              : getDefaultCatalogMaxWeight(c),
             note: String(c.note || "")
           };
         })
@@ -998,9 +1047,13 @@
           focus: ex.focus,
           stimulus: ex.stimulus,
           restSec: ex.restSec,
+          maxWeight: Object.prototype.hasOwnProperty.call(ex, "maxWeight") ? ex.maxWeight : undefined,
           note: ex.note
         });
         const customStep = parseNum(ex.weightStep != null ? ex.weightStep : cat.weightStep);
+        const resolvedMaxWeight = Object.prototype.hasOwnProperty.call(ex, "maxWeight")
+          ? normalizeMaxWeight(ex.maxWeight)
+          : getDefaultCatalogMaxWeight(cat);
         const methodKey = (ex.progressionMethod && TRAINING_METHODS[ex.progressionMethod]) ? ex.progressionMethod : "auto";
         const adviceBaseSets = parseInt(ex.adviceBaseSets, 10);
         return {
@@ -1012,6 +1065,7 @@
           stimulus: ex.stimulus || inferStimulus(ex.focus || cat.defaultStimulus),
           progressionMethod: methodKey,
           weightStep: customStep > 0 ? Math.round(customStep * 100) / 100 : null,
+          maxWeight: resolvedMaxWeight,
           sets: Math.max(1, parseInt(ex.sets, 10) || 3),
           adviceBaseSets: adviceBaseSets > 0 ? adviceBaseSets : null,
           repsTarget: String(ex.repsTarget || "8–10"),
@@ -1313,6 +1367,33 @@
     return updated;
   }
 
+  /**
+   * Propaga il peso massimo macchina a catalogo e schede (stesso modello di weightStep).
+   * nextMaxWeight null/vuoto = nessun limite (azzera il limite su tutte le voci collegate).
+   */
+  function syncExerciseMaxWeight(state, targetEx, nextMaxWeight) {
+    if (!state || !targetEx) return 0;
+    const val = normalizeMaxWeight(nextMaxWeight);
+    const normTarget = normalizeName(targetEx.name);
+    let updated = 0;
+
+    (state.catalog || []).forEach(c => {
+      if ((targetEx.catalogId && c.id === targetEx.catalogId) || (normTarget && normalizeName(c.name) === normTarget)) {
+        c.maxWeight = val;
+      }
+    });
+    (state.routines || []).forEach(r => {
+      (r.exercises || []).forEach(ex => {
+        if ((targetEx.catalogId && ex.catalogId === targetEx.catalogId) || (normTarget && normalizeName(ex.name) === normTarget)) {
+          ex.maxWeight = val;
+          updated++;
+        }
+      });
+    });
+    if (Object.prototype.hasOwnProperty.call(targetEx, "maxWeight")) targetEx.maxWeight = val;
+    return updated;
+  }
+
   function computeBackupChecksum(data) {
     const text = JSON.stringify(data);
     let hash = 0x811c9dc5;
@@ -1402,7 +1483,10 @@
     getRecommendedMethodForExercise,
     getSecondaryMuscleGroups,
     getExerciseWeightStep,
+    normalizeMaxWeight,
+    getExerciseMaxWeight,
     syncExerciseWeightStep,
+    syncExerciseMaxWeight,
     estimateRecommendedRestSec,
     getDefaultCatalog,
     parseCatalogText,

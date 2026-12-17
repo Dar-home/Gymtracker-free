@@ -17,7 +17,7 @@ const S = global.GymStorage;
 
 // 1. Primo avvio: stato di default + nuove preferenze
 let st = S.loadState();
-assert.equal(st.schemaVersion, 3);
+assert.equal(st.schemaVersion, 4);
 assert.equal(st.routines.length, 3);
 assert.equal(st.prefs.lastBackupAt, 0);
 assert.equal(st.prefs.lastBackupReminderAt, 0);
@@ -42,7 +42,7 @@ localStorage.setItem("gymtracker_abc_v3", "ancora rotto");
 st = S.loadState();
 assert.equal(S.getLastLoadError().recoveredFromV2, true);
 assert.equal(st.routines.length, 3);
-assert.equal(st.schemaVersion, 3);
+assert.equal(st.schemaVersion, 4);
 
 // 4. Normalizzazione preferenze e weightStep
 const withPrefs = JSON.parse(localStorage.getItem("gymtracker_abc_v3"));

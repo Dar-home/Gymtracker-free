@@ -17,10 +17,10 @@ const S = global.GymStorage;
 
 // 1. Export con checksum FNV-1a 32 bit e data di esportazione
 const state = S.loadState();
-assert.equal(state.schemaVersion, 3);
+assert.equal(state.schemaVersion, 4);
 const exported = JSON.parse(S.buildExportJsonString(state));
 assert.equal(exported.app, "GymTracker ABC");
-assert.equal(exported.version, 3);
+assert.equal(exported.version, 4);
 assert.equal(exported.checksumAlgorithm, "fnv1a32");
 assert.equal(typeof exported.exportedAt, "string");
 assert.ok(!Number.isNaN(Date.parse(exported.exportedAt)), "exportedAt ISO valido");
@@ -34,9 +34,9 @@ const rawValid = JSON.stringify(exported);
 const inspected = S.inspectBackup(rawValid);
 assert.equal(inspected.checksumStatus, "ok");
 assert.equal(inspected.exportedAt, exported.exportedAt);
-assert.equal(inspected.sourceVersion, 3);
+assert.equal(inspected.sourceVersion, 4);
 assert.equal(inspected.migrated.routines.length, 3);
-assert.equal(inspected.migrated.schemaVersion, 3);
+assert.equal(inspected.migrated.schemaVersion, 4);
 
 // 3. Backup manomesso: il checksum non torna e viene rifiutato
 const tampered = JSON.parse(rawValid);

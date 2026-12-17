@@ -274,6 +274,13 @@
 
     const adviceStep = resolveAdviceStep(ex, topWeight, prefs);
     const stepJumpPct = topWeight > 0 ? Math.round((adviceStep / topWeight) * 1000) / 10 : 0;
+    const maxWeight = typeof S.getExerciseMaxWeight === "function"
+      ? S.getExerciseMaxWeight(ex)
+      : S.normalizeMaxWeight(ex && ex.maxWeight);
+    const hasMaxWeight = maxWeight != null && maxWeight > 0;
+    const maxWeightReached = hasMaxWeight && topWeight > 0 && topWeight >= maxWeight - 0.001;
+    const nextIncreaseExceedsMax = hasMaxWeight && topWeight > 0 && (topWeight + adviceStep) > maxWeight + 0.001;
+    const limitActive = maxWeightReached || nextIncreaseExceedsMax;
     const incompleteVolume = n > 0 && n < plannedSets;
 
     const hitTopCount = repsList.filter(r => r >= range.max).length;
@@ -440,6 +447,11 @@
       highDropOff,
       adviceStep,
       stepJumpPct,
+      maxWeight,
+      hasMaxWeight,
+      maxWeightReached,
+      nextIncreaseExceedsMax,
+      limitActive,
       incompleteVolume,
       hitTopCount,
       belowMinCount,
@@ -730,6 +742,7 @@
    */
   function evaluateExercise(ctx) {
     const facts = extractFacts(ctx);
+    const ex = ctx.ex || {};
     const reasoning = [];
 
     if (!facts.n) return null;
@@ -806,6 +819,116 @@
         ],
         deload: null,
         setProgression: null
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // LIMITE PESO MASSIMO MACCHINA
+    // Al raggiungimento (o se il prossimo salto supererebbe il max) non
+    // proporre mai aumenti oltre il limite: passa a Ipertrofia (più rip.,
+    // recupero adeguato) oppure lavora a ripetizioni sul max con alternative.
+    // ------------------------------------------------------------------
+    if (facts.limitActive) {
+      const maxW = facts.maxWeight;
+      const atLimit = facts.topWeight >= maxW - 0.001;
+      const alreadyIpertrofia = !facts.isForza && !facts.isCore;
+      const recommendedRest = Math.max(10, Math.round(S.estimateRecommendedRestSec(
+        Object.assign({}, ex, { focus: "Ipertrofia", stimulus: "Ipertrofia" }),
+        "Ipertrofia",
+        Boolean(ctx.isSuperset),
+        ex.progressionMethod === "myo_reps" ? "myo_reps" : "auto"
+      ) || 90));
+      const limitLabel = atLimit
+        ? `Limite macchina raggiunto: ${formatDec(facts.topWeight)} kg = max ${formatDec(maxW)} kg`
+        : `Sei a ${formatDec(facts.topWeight)} kg su max ${formatDec(maxW)} kg: il prossimo salto supererebbe il limite`;
+      const muscleLabel = ex.muscleGroup || "lo stesso muscolo";
+      let action;
+      let title;
+      let reason;
+      let suggestedReps;
+      let actions;
+      if (!alreadyIpertrofia) {
+        action = "maintain";
+        suggestedReps = 8;
+        title = `🏁 ${limitLabel} → passa a Ipertrofia (8–12 rip.)`;
+        reason = `Non salire oltre il peso massimo della macchina: cambia stimolo con Ipertrofia, più ripetizioni (8–12) e recupero adeguato (${formatRestShort(recommendedRest)}), oppure scegli un esercizio alternativo per ${muscleLabel}.`;
+        actions = [
+          {
+            type: "switch_stimulus",
+            primary: true,
+            label: `🎯 Passa a Ipertrofia (8–12 rip. · ${formatRestShort(recommendedRest)})`,
+            payload: {
+              focus: "Ipertrofia",
+              stimulus: "Ipertrofia",
+              repsTarget: "8–12",
+              restSec: recommendedRest
+            }
+          },
+          {
+            type: "pick_alternative",
+            primary: false,
+            label: "🔄 Scegli esercizio alternativo",
+            payload: { muscleGroup: ex.muscleGroup || "" }
+          }
+        ];
+      } else {
+        action = "maintain";
+        suggestedReps = Math.min(facts.range.max, Math.max(facts.range.min, Math.round(facts.avgReps) + 1));
+        title = `🏁 ${limitLabel} · resta in Ipertrofia e lavora di ripetizioni (${suggestedReps} rip.)`;
+        reason = `Sei al carico massimo della macchina: non aumentare oltre. Resta in Ipertrofia, porta le serie a ${suggestedReps} ripetizioni pulite e valuta un esercizio alternativo per ${muscleLabel}.`;
+        actions = [
+          {
+            type: "apply_uniform",
+            primary: true,
+            label: `📈 Max ${formatDec(maxW)} kg × ${suggestedReps} rip.`,
+            payload: { weight: maxW, reps: suggestedReps }
+          },
+          {
+            type: "pick_alternative",
+            primary: false,
+            label: "🔄 Scegli esercizio alternativo",
+            payload: { muscleGroup: ex.muscleGroup || "" }
+          }
+        ];
+      }
+      const maxLabel = `Limite macchina ${formatDec(maxW)} kg (${atLimit ? `raggiunto a ${formatDec(facts.topWeight)} kg` : `prossimo salto oltre il max da ${formatDec(facts.topWeight)} kg`})`;
+      const reasoning = [
+        reasonStep("🏁", "Limite peso massimo macchina", {
+          simple: `Questo macchinario arriva al massimo a ${formatDec(maxW)} kg. Hai usato ${formatDec(facts.topWeight)} kg: non possiamo consigliarti di salire ancora oltre.`,
+          standard: `${maxLabel}: nessun aumento oltre il tetto. ${alreadyIpertrofia ? "Mantieni il carico massimo e progredisci sulle ripetizioni." : "Cambia stimolo passando a Ipertrofia (più ripetizioni, recupero adeguato)."}`,
+          advanced: `${maxLabel} · top ${formatDec(facts.topWeight)} kg · cap ${formatDec(maxW)} kg · ${alreadyIpertrofia ? "progressione a reps sul max" : "switch stimolo Forza→Ipertrofia"}.`
+        }),
+        reasonStep("🎯", alreadyIpertrofia ? "Piano Ipertrofia al max" : "Cambio stimolo consigliato", {
+          simple: alreadyIpertrofia
+            ? `Resta sul carico massimo di ${formatDec(maxW)} kg e cerca ${suggestedReps} ripetizioni pulite per serie. Se vuoi cambiare, scegli un altro esercizio per lo stesso muscolo.`
+            : `Passa a Ipertrofia: più ripetizioni (8–12) e recupero adeguato (${formatRestShort(recommendedRest)}). In alternativa scegli un esercizio alternativo per lo stesso muscolo.`,
+          standard: alreadyIpertrofia
+            ? `Ipertrofia già attiva: max ${formatDec(maxW)} kg × ${suggestedReps} rip. (range ${facts.range.min}–${facts.range.max}) · alternative stesso muscolo consigliate.`
+            : `Switch a Ipertrofia: 8–12 rip. · recupero ${formatRestShort(recommendedRest)} · alternative stesso muscolo consigliate.`,
+          advanced: alreadyIpertrofia
+            ? `Cap raggiunto · focus Ipertrofia · apply_uniform ${formatDec(maxW)} kg × ${suggestedReps} rip.`
+            : `Cap raggiunto · focus Forza→Ipertrofia · reps 8–12 · rest ${recommendedRest}s · alternative stesso gruppo.`
+        })
+      ];
+      return {
+        action,
+        methodId: facts.methodId,
+        methodLabel: facts.methodMeta.shortLabel,
+        methodFullLabel: facts.methodMeta.label,
+        categoryLabel: "Ipertrofia",
+        title,
+        reason,
+        diagnosticTip: `🏁 Limite macchina ${formatDec(maxW)} kg: nessun aumento oltre il massimo. ${alreadyIpertrofia ? "Progredisci sulle ripetizioni al max" : "Passa a Ipertrofia (più rip., recupero adeguato)"} oppure scegli un esercizio alternativo per ${muscleLabel}.`,
+        suggestedWeight: maxW,
+        suggestedReps,
+        suggestedSets: null,
+        actions,
+        reasoning,
+        isDeload: false,
+        deload: null,
+        setProgression: null,
+        limitReached: true,
+        facts
       };
     }
 
@@ -1797,6 +1920,26 @@
         label: `⚡ Prova ${altMeta.shortLabel}`,
         payload: { methodId: altMethod }
       });
+    }
+
+    if (facts.hasMaxWeight) {
+      const cap = facts.maxWeight;
+      const clampWeight = w => Math.min(S.parseNum(w), cap);
+      actions.forEach(a => {
+        if (!a || !a.payload || typeof a.payload !== "object") return;
+        if (a.payload.weight != null && a.payload.weight !== "") a.payload.weight = clampWeight(a.payload.weight);
+        if (Array.isArray(a.payload.sets)) {
+          a.payload.sets.forEach(s => {
+            if (s && s.weight != null && s.weight !== "") s.weight = clampWeight(s.weight);
+          });
+        }
+      });
+      if (result.suggestedWeight != null) result.suggestedWeight = clampWeight(result.suggestedWeight);
+      if (Array.isArray(result.suggestedSets)) {
+        result.suggestedSets.forEach(s => {
+          if (s && s.weight != null && s.weight !== "") s.weight = clampWeight(s.weight);
+        });
+      }
     }
 
     return {

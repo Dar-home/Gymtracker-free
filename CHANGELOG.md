@@ -2,7 +2,16 @@
 
 Tutte le versioni tracciabili dell'APK e della PWA. Il numero di build coincide con `android/app/build.gradle` (`versionCode`), con `APP_BUILD` in `www/js/app.js` e con il tag Git `v<versione>-build<versionCode>`.
 
-## [1.1.1] — 2026-12-16 — Build 3
+## [1.2.0] - 2026-12-17 - Build 4
+
+- `versionCode` 4, `versionName` 1.2.0, `APP_BUILD` `1.2.0 (2026-12-17.1)`, cache service worker `gymtracker-abc-v35`, schema dati `v4`.
+- **Limite peso massimo macchina**: nuovo campo “Peso massimo macchina (kg)” in Modifica Esercizio e nel Catalogo (vuoto = nessun limite). Default precompilato solo per Lat Machine (presa avanti) a 100 kg, modificabile. Sincronizzazione su catalogo e tutte le schede collegate come `weightStep`.
+- **Coach al limite**: raggiunto il massimo (o se il prossimo salto lo supererebbe), GymCoach non propone più aumenti oltre il tetto, mostra un avviso dedicato e consiglia di passare a **Ipertrofia** (più ripetizioni, recupero adeguato) con azione 1-click, oppure di scegliere un esercizio alternativo dello stesso muscolo. Nessun carico suggerito o applicato oltre il massimo.
+- **Badge e parametri in seduta**: badge `Max … kg` (evidenziato al raggiungimento, rosso se il peso inserito supera il limite), quarta cella “Max” nella barra parametri esercizio, stepper bloccato al limite con avviso, evidenziazione dei campi fuori soglia.
+- **Alternative stesso muscolo**: elenco di esercizi alternativi direttamente nello spazio consiglio; il tocco apre la scelta tra sostituzione “Solo oggi” (temporanea) e “In scheda (permanente)”.
+- **Modifica permanente della scheda in seduta**: nuovo pulsante ✏️ accanto a “Sostituisci solo oggi”; il selettore sostituzione distingue chiaramente “Solo oggi” da “In scheda (permanente)”, aggiorna scheda e riferimento al catalogo preservando serie svolte e bozza. Il ripristino dell’esercizio originale resta disponibile per le sostituzioni temporanee.
+- **Catalogo CSV/JSON**: esportazione e importazione includono la colonna `Peso massimo (kg)` (compatibile con i file senza colonna; alias JSON `maxWeight`, `pesoMassimo`, `maxWeightKg`).
+- **Test**: nuovo `tests/max_weight_test.js` (normalizzazione, migrazione v3→v4, default Lat 100, sync schede, CSV/JSON, backup, coach limite e clamp) e aggiornamento dei test esistenti allo schema v4.
 
 - `versionCode` 3, `versionName` 1.1.1, `APP_BUILD` `1.1.1 (2026-12-16.1)`, cache service worker `gymtracker-abc-v34`.
 - **Long-press più affidabile**: piccoli movimenti del dito (fino a ~26px) non annullano più la pressione di 1,5s; i campi bloccati non aprono focus/selezione nativa al tocco breve.

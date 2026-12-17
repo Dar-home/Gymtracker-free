@@ -9,7 +9,7 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "1.1.1 (2026-12-16.1)";
+  const APP_BUILD = "1.2.0 (2026-12-17.1)";
   const HOLD_TO_EDIT_MS = 1500;
   const BACKUP_ROTATION_PREFIX = "gymtracker-abc-backup-";
   const BACKUP_ROTATION_KEEP = 3;
@@ -205,6 +205,49 @@
     return "badge-ipertrofia";
   }
 
+  function parseMaxWeightInputValue(raw) {
+    const text = String(raw == null ? "" : raw).trim();
+    if (text === "") return { valid: true, value: null };
+    const val = S.normalizeMaxWeight(text);
+    if (val == null) return { valid: false, value: null };
+    return { valid: true, value: val };
+  }
+
+  function renderMaxWeightBadge(ex, draftSets) {
+    const maxW = S.getExerciseMaxWeight(ex);
+    if (!(maxW > 0)) return "";
+    const sets = Array.isArray(draftSets) ? draftSets : [];
+    const over = sets.some(s => !s.warmup && S.parseNum(s.weight) > maxW + 0.001);
+    if (over) {
+      return `<span class="badge badge-max-weight badge-over-max" title="Peso inserito oltre il massimo della macchina">⚠️ Oltre max ${formatDec(maxW)} kg</span>`;
+    }
+    const reached = sets.some(s => !s.warmup && Math.abs(S.parseNum(s.weight) - maxW) < 0.001);
+    return `<span class="badge badge-max-weight${reached ? " is-reached" : ""}" title="Peso massimo macchina${reached ? ": raggiunto, passa a Ipertrofia o scegli un'alternativa" : ""}">🏋️ Max ${formatDec(maxW)} kg${reached ? " · raggiunto" : ""}</span>`;
+  }
+
+  function renderCoachAlternativesHtml(ex, advice) {
+    if (!advice || !advice.facts || !advice.facts.limitActive) return "";
+    if (!state || !Array.isArray(state.catalog)) return "";
+    const muscle = ex.muscleGroup || S.inferMuscleGroup(ex.name, ex.focus);
+    const currentName = S.normalizeName(ex.name);
+    const alts = state.catalog
+      .filter(c => c && c.muscleGroup === muscle && S.normalizeName(c.name) !== currentName)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "it"))
+      .slice(0, 6);
+    if (!alts.length) return "";
+    return `
+      <div class="ex-advice-alts">
+        <div class="ex-advice-alts-title">🔄 Alternative stesso muscolo (${esc(muscle)})</div>
+        <div class="ex-advice-alts-list">
+          ${alts.map(c => {
+            const cMax = S.getExerciseMaxWeight(c);
+            return `<button type="button" class="btn-coach-alt js-coach-alt" data-ex-id="${esc(ex.id)}" data-cat-id="${esc(c.id)}">${esc(c.name)}${cMax > 0 ? ` · max ${formatDec(cMax)} kg` : ""}</button>`;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
   function parseRirNumeric(rirStr) {
     const val = String(rirStr == null ? "" : rirStr).trim();
     if (val === "0") return 0;
@@ -256,6 +299,10 @@
       restSec: swap.restSec != null ? swap.restSec : ex.restSec,
       progressionMethod: swap.progressionMethod || ex.progressionMethod,
       weightStep: swap.weightStep !== undefined ? swap.weightStep : ex.weightStep,
+      maxWeight: swap.maxWeight !== undefined ? swap.maxWeight : ex.maxWeight,
+      focus: swap.focus || ex.focus,
+      stimulus: swap.stimulus || ex.stimulus,
+      repsTarget: swap.repsTarget || ex.repsTarget,
       defaultWeight: swap.defaultWeight != null ? swap.defaultWeight : ex.defaultWeight,
       _isTempSwap: true,
       _originalName: ex.name
@@ -1502,6 +1549,34 @@
     const payload = actionObj.payload || {};
     const arr = draft.exercises[exId];
 
+    if (actionObj.type === "pick_alternative") {
+      openTempSwapExerciseModal(routine, draft, rawEx);
+      return true;
+    }
+
+    if (actionObj.type === "switch_stimulus") {
+      const nextFocus = payload.focus === "Forza" || payload.focus === "Core" ? payload.focus : "Ipertrofia";
+      const nextStimulus = nextFocus === "Forza" ? "Forza" : "Ipertrofia";
+      const nextReps = String(payload.repsTarget || (nextFocus === "Forza" ? "4–6" : nextFocus === "Core" ? "12–15" : "8–12"));
+      const nextRest = Math.max(10, Math.round(S.parseNum(payload.restSec)) || (nextFocus === "Forza" ? 150 : nextFocus === "Core" ? 60 : 90));
+      if (draft.tempSwaps && draft.tempSwaps[exId]) {
+        Object.assign(draft.tempSwaps[exId], { focus: nextFocus, stimulus: nextStimulus, repsTarget: nextReps, restSec: nextRest });
+      } else {
+        Object.assign(rawEx, { focus: nextFocus, stimulus: nextStimulus, repsTarget: nextReps, restSec: nextRest });
+      }
+      const nextDefaultReps = String(S.extractTargetRepsDefault(nextReps));
+      if (Array.isArray(arr)) {
+        arr.forEach(s => {
+          if (!s.done && !s.warmup) s.reps = nextDefaultReps;
+        });
+      }
+      touchDraft(draft);
+      persist();
+      renderTrainView();
+      showToast(`Stimolo aggiornato: ${nextFocus} · ${nextReps} rip. · recupero ${formatRestBadge(nextRest)}`, "success");
+      return true;
+    }
+
     if (actionObj.type === "apply_sets" && Array.isArray(payload.sets)) {
       if (!Array.isArray(arr)) return false;
       const workingIndices = [];
@@ -1690,6 +1765,63 @@
     inp.addEventListener("input", syncActive);
   }
 
+  function openEditMaxWeightModal(routine, draft, rawEx) {
+    if (!rawEx) return;
+    const effEx = getEffectiveExercise(rawEx, draft);
+    const currMax = S.getExerciseMaxWeight(effEx);
+    const isSwap = Boolean(effEx._isTempSwap);
+
+    openModal({
+      title: `🏋️ Peso massimo macchina · ${effEx.name}`,
+      bodyHtml: `
+        <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);">
+          Imposta il carico massimo della macchina per <strong>${esc(effEx.name)}</strong>. Raggiunto il limite, <strong>GymCoach</strong> non propone aumenti oltre il massimo ma consiglia di passare a <strong>Ipertrofia</strong> (più ripetizioni, recupero adeguato) oppure un esercizio alternativo.
+        </p>
+        <div class="form-group">
+          <label class="form-label" for="mMaxWeightVal">Peso massimo macchina (kg)</label>
+          <input id="mMaxWeightVal" class="input-field" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${currMax > 0 ? esc(weightInputValue(currMax)) : ""}" placeholder="Vuoto = nessun limite" />
+          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:5px;">Lascia vuoto per nessun limite. Es. Lat Machine: 100 kg.</div>
+        </div>
+        ${!isSwap ? `
+          <label class="checkbox-inline" style="margin-bottom:0;">
+            <input id="mSyncMaxAll" type="checkbox" checked />
+            <span style="font-size:0.82rem;">Aggiorna questo peso massimo su tutte le schede e nel catalogo</span>
+          </label>
+        ` : `<div style="font-size:0.78rem; color:#fde68a;">Nota: esercizio sostituito solo per oggi — il limite vale solo per la seduta di oggi.</div>`}
+      `,
+      buttons: [
+        { label: "Annulla", className: "btn-secondary" },
+        {
+          label: "Salva Peso Massimo",
+          className: "btn-primary",
+          onClick: () => {
+            const parsed = parseMaxWeightInputValue(document.getElementById("mMaxWeightVal").value);
+            if (!parsed.valid) {
+              showToast("Inserisci un peso massimo valido (kg) oppure lascia vuoto", "danger");
+              return true;
+            }
+            const clean = parsed.value;
+            if (isSwap && draft && draft.tempSwaps && draft.tempSwaps[rawEx.id]) {
+              draft.tempSwaps[rawEx.id].maxWeight = clean;
+            } else {
+              const syncAll = !isSwap && document.getElementById("mSyncMaxAll") && document.getElementById("mSyncMaxAll").checked;
+              if (syncAll) {
+                S.syncExerciseMaxWeight(state, rawEx, clean);
+                rawEx.maxWeight = clean;
+              } else {
+                rawEx.maxWeight = clean;
+              }
+            }
+            touchDraft(draft);
+            persist();
+            renderTrainView();
+            showToast(clean > 0 ? `Peso massimo impostato a ${formatDec(clean)} kg` : "Limite peso massimo rimosso", "success");
+          }
+        }
+      ]
+    });
+  }
+
   function restoreTempSwapExercise(draft, rawEx) {
     if (!draft || !rawEx || !draft.tempSwaps || !draft.tempSwaps[rawEx.id]) return false;
     delete draft.tempSwaps[rawEx.id];
@@ -1714,6 +1846,109 @@
     return true;
   }
 
+  function prefillDraftSetsForExercise(draft, rawEx) {
+    const nextEff = getEffectiveExercise(rawEx, draft);
+    const lastInfo = getLastExerciseSummary(nextEff);
+    const arr = (draft && draft.exercises && draft.exercises[rawEx.id]) || [];
+    arr.forEach((s, idx) => {
+      if (!s.done && !s.warmup) {
+        const prev = lastInfo && (lastInfo.sets[idx] || lastInfo.sets[lastInfo.sets.length - 1]);
+        if (prev && prev.weight > 0) {
+          s.weight = weightInputValue(prev.weight);
+          s.reps = String(prev.reps);
+        } else {
+          s.weight = nextEff.defaultWeight > 0 ? weightInputValue(nextEff.defaultWeight) : "";
+        }
+      }
+    });
+  }
+
+  function buildSwapPayloadFromCatalog(cat, fallbackEx) {
+    if (!cat) return null;
+    return {
+      catalogId: cat.id,
+      name: cat.name,
+      muscleGroup: cat.muscleGroup,
+      restSec: cat.defaultRestSec || (fallbackEx && fallbackEx.restSec) || 90,
+      weightStep: cat.weightStep != null ? cat.weightStep : null,
+      maxWeight: S.getExerciseMaxWeight(cat),
+      defaultWeight: 0
+    };
+  }
+
+  function applyTempSwapExercise(routine, draft, rawEx, swapPayload) {
+    if (!draft || !rawEx || !swapPayload) return false;
+    if (!draft.tempSwaps || typeof draft.tempSwaps !== "object") draft.tempSwaps = {};
+    draft.tempSwaps[rawEx.id] = swapPayload;
+    prefillDraftSetsForExercise(draft, rawEx);
+    touchDraft(draft);
+    persist();
+    renderTrainView();
+    showToast(`Sostituito solo per oggi con: ${swapPayload.name}`, "success");
+    return true;
+  }
+
+  /**
+   * Modifica permanente della scheda direttamente dall'esercizio:
+   * sostituisce l'esercizio nella scheda con la voce di catalogo scelta,
+   * aggiornando parametri e precompilando le serie non ancora svolte.
+   */
+  function applyPermanentSwapExercise(routine, draft, rawEx, cat) {
+    if (!routine || !draft || !rawEx || !cat) return false;
+    if (draft.tempSwaps && draft.tempSwaps[rawEx.id]) delete draft.tempSwaps[rawEx.id];
+    const catStep = S.parseNum(cat.weightStep);
+    Object.assign(rawEx, {
+      catalogId: cat.id,
+      name: cat.name,
+      muscleGroup: cat.muscleGroup || rawEx.muscleGroup || "Altro",
+      restSec: Math.max(10, parseInt(cat.defaultRestSec, 10) || rawEx.restSec || 90),
+      weightStep: catStep > 0 ? Math.round(catStep * 100) / 100 : null,
+      maxWeight: S.getExerciseMaxWeight(cat),
+      note: cat.note || ""
+    });
+    prefillDraftSetsForExercise(draft, rawEx);
+    touchDraft(draft);
+    persist();
+    renderTrainView();
+    if (currentTab === "manage") renderManageView();
+    showToast(`Scheda aggiornata: ${rawEx.name}`, "success");
+    return true;
+  }
+
+  function openAlternativeChoiceModal(routine, draft, rawEx, cat) {
+    if (!routine || !rawEx || !cat) return;
+    const effEx = getEffectiveExercise(rawEx, draft);
+    const catMax = S.getExerciseMaxWeight(cat);
+    openModal({
+      title: `🔄 Alternativa: ${cat.name}`,
+      bodyHtml: `
+        <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);">
+          Sostituisci <strong>${esc(effEx.name)}</strong> con <strong>${esc(cat.name)}</strong> (${esc(cat.muscleGroup || "")})${catMax > 0 ? ` · max ${formatDec(catMax)} kg` : ""}.
+        </p>
+        <p style="margin-bottom:0; font-size:0.82rem; color:var(--text-muted);">
+          Puoi provarlo <strong>solo per oggi</strong> (la scheda resta com'è) oppure <strong>modificare la scheda in modo permanente</strong>.
+        </p>
+      `,
+      buttons: [
+        { label: "Annulla", className: "btn-secondary" },
+        {
+          label: "Solo oggi",
+          className: "btn-secondary",
+          onClick: () => {
+            applyTempSwapExercise(routine, draft, rawEx, buildSwapPayloadFromCatalog(cat, rawEx));
+          }
+        },
+        {
+          label: "In scheda (permanente)",
+          className: "btn-primary",
+          onClick: () => {
+            applyPermanentSwapExercise(routine, draft, rawEx, cat);
+          }
+        }
+      ]
+    });
+  }
+
   function openTempSwapExerciseModal(routine, draft, rawEx) {
     if (!routine || !draft || !rawEx) return;
     const effEx = getEffectiveExercise(rawEx, draft);
@@ -1724,6 +1959,11 @@
     const others = state.catalog
       .filter(c => c.muscleGroup !== targetMuscle && S.normalizeName(c.name) !== S.normalizeName(effEx.name))
       .sort((a, b) => a.name.localeCompare(b.name, "it"));
+    let swapMode = "temp";
+
+    const modeHintHtml = mode => mode === "perm"
+      ? "Modifica <strong>permanente</strong> della scheda: da oggi in poi questo esercizio sarà sostituito nella scheda corrente (catalogo e storico restano invariati)."
+      : "Sostituzione <strong>temporanea</strong>: la scheda originale resta intatta per la prossima volta, mentre nello storico salverai l'esercizio fatto davvero oggi.";
 
     const buildListHtml = query => {
       const q = S.normalizeName(query);
@@ -1731,59 +1971,83 @@
       const sList = sameMuscle.filter(filterFn);
       const oList = others.filter(filterFn);
       let html = "";
-      if (sList.length) {
-        html += `<div style="font-size:0.74rem; font-weight:800; color:var(--accent); margin:6px 0 4px;">Stesso gruppo (${esc(targetMuscle)})</div>`;
-        html += sList.map(c => `
+      const renderBtn = c => {
+        const cMax = S.getExerciseMaxWeight(c);
+        return `
           <button type="button" class="btn btn-secondary btn-sm btn-block js-pick-swap" data-cat-id="${esc(c.id)}" style="justify-content:space-between; margin-bottom:5px; text-align:left;">
             <span>${esc(c.name)}</span>
-            <span style="font-size:0.72rem; color:var(--text-muted);">${esc(c.muscleGroup)}</span>
+            <span style="font-size:0.72rem; color:var(--text-muted);">${esc(c.muscleGroup)}${cMax > 0 ? ` · max ${formatDec(cMax)} kg` : ""}</span>
           </button>
-        `).join("");
+        `;
+      };
+      if (sList.length) {
+        html += `<div style="font-size:0.74rem; font-weight:800; color:var(--accent); margin:6px 0 4px;">Stesso gruppo (${esc(targetMuscle)})</div>`;
+        html += sList.map(renderBtn).join("");
       }
       if (oList.length) {
         html += `<div style="font-size:0.74rem; font-weight:800; color:var(--text-muted); margin:10px 0 4px;">Altri esercizi dal catalogo</div>`;
-        html += oList.slice(0, 20).map(c => `
-          <button type="button" class="btn btn-secondary btn-sm btn-block js-pick-swap" data-cat-id="${esc(c.id)}" style="justify-content:space-between; margin-bottom:5px; text-align:left;">
-            <span>${esc(c.name)}</span>
-            <span style="font-size:0.72rem; color:var(--text-muted);">${esc(c.muscleGroup)}</span>
-          </button>
-        `).join("");
+        html += oList.slice(0, 20).map(renderBtn).join("");
       }
       return html || `<div style="font-size:0.8rem; color:var(--text-muted); padding:8px 0;">Nessuna corrispondenza: usa il campo libero sotto.</div>`;
     };
 
-    const applyTempSwap = swapPayload => {
-      if (!draft.tempSwaps || typeof draft.tempSwaps !== "object") draft.tempSwaps = {};
-      draft.tempSwaps[rawEx.id] = swapPayload;
-
-      // Precompila le serie NON completate con l'ultimo storico del sostituto (se disponibile)
-      const nextEff = getEffectiveExercise(rawEx, draft);
-      const lastInfo = getLastExerciseSummary(nextEff);
-      const arr = draft.exercises[rawEx.id] || [];
-      arr.forEach((s, idx) => {
-        if (!s.done && !s.warmup) {
-          const prev = lastInfo && (lastInfo.sets[idx] || lastInfo.sets[lastInfo.sets.length - 1]);
-          if (prev && prev.weight > 0) {
-            s.weight = weightInputValue(prev.weight);
-            s.reps = String(prev.reps);
-          } else {
-            s.weight = nextEff.defaultWeight > 0 ? weightInputValue(nextEff.defaultWeight) : "";
-          }
-        }
-      });
-
-      persist();
+    const chooseCatalog = cat => {
+      if (!cat) return;
+      if (swapMode === "perm") {
+        applyPermanentSwapExercise(routine, draft, rawEx, cat);
+      } else {
+        applyTempSwapExercise(routine, draft, rawEx, buildSwapPayloadFromCatalog(cat, rawEx));
+      }
       closeModal();
-      renderTrainView();
-      showToast(`Sostituito solo per oggi con: ${swapPayload.name}`, "success");
+    };
+
+    const chooseCustom = () => {
+      const customName = (document.getElementById("mSwapCustomName").value || "").trim();
+      if (!customName) {
+        showToast("Scrivi il nome dell'esercizio sostitutivo", "danger");
+        return;
+      }
+      const match = state.catalog.find(c => S.normalizeName(c.name) === S.normalizeName(customName));
+      if (swapMode === "perm") {
+        let cat = match;
+        if (!cat) {
+          cat = {
+            id: S.uid("cat"),
+            name: customName,
+            muscleGroup: targetMuscle,
+            defaultRestSec: Math.max(10, parseInt(rawEx.restSec, 10) || 90),
+            defaultStimulus: rawEx.stimulus || rawEx.focus || "Ipertrofia",
+            maxWeight: null,
+            note: ""
+          };
+          state.catalog.push(cat);
+        }
+        applyPermanentSwapExercise(routine, draft, rawEx, cat);
+      } else {
+        const payload = match
+          ? buildSwapPayloadFromCatalog(match, rawEx)
+          : {
+              catalogId: null,
+              name: customName,
+              muscleGroup: targetMuscle,
+              restSec: Math.max(10, parseInt(rawEx.restSec, 10) || 90),
+              weightStep: null,
+              maxWeight: null,
+              defaultWeight: 0
+            };
+        applyTempSwapExercise(routine, draft, rawEx, payload);
+      }
+      closeModal();
     };
 
     openModal({
-      title: `🔄 Sostituisci solo oggi · ${rawEx.name}`,
+      title: `🔄 Sostituisci esercizio · ${rawEx.name}`,
       bodyHtml: `
-        <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);">
-          Macchinario occupato? Scegli un sostituto <strong>temporaneo</strong>: la scheda originale resterà intatta per la prossima volta, mentre nello storico salverai l'esercizio fatto davvero oggi.
-        </p>
+        <div class="swap-mode-row" role="group" aria-label="Tipo di sostituzione">
+          <button type="button" class="swap-mode-btn active js-swap-mode" data-mode="temp">Solo oggi</button>
+          <button type="button" class="swap-mode-btn js-swap-mode" data-mode="perm">In scheda (permanente)</button>
+        </div>
+        <p id="mSwapModeHint" style="margin-top:0; font-size:0.82rem; color:var(--text-muted);">${modeHintHtml("temp")}</p>
         <div class="form-group" style="margin-bottom:8px;">
           <input id="mSwapSearch" class="input-field" type="search" placeholder="Cerca esercizio (es. Hack Squat, Manubri...)" />
         </div>
@@ -1817,19 +2081,19 @@
 
     const listBox = document.getElementById("mSwapList");
     const searchIn = document.getElementById("mSwapSearch");
+    const modeHint = document.getElementById("mSwapModeHint");
+    document.querySelectorAll(".js-swap-mode").forEach(btn => {
+      btn.addEventListener("click", () => {
+        swapMode = btn.dataset.mode === "perm" ? "perm" : "temp";
+        document.querySelectorAll(".js-swap-mode").forEach(b => b.classList.toggle("active", b === btn));
+        if (modeHint) modeHint.innerHTML = modeHintHtml(swapMode);
+      });
+    });
     const bindPicks = () => {
       listBox.querySelectorAll(".js-pick-swap").forEach(btn => {
         btn.addEventListener("click", () => {
           const cat = state.catalog.find(c => c.id === btn.dataset.catId);
-          if (!cat) return;
-          applyTempSwap({
-            catalogId: cat.id,
-            name: cat.name,
-            muscleGroup: cat.muscleGroup,
-            restSec: cat.defaultRestSec || rawEx.restSec || 90,
-            weightStep: cat.weightStep != null ? cat.weightStep : null,
-            defaultWeight: 0
-          });
+          chooseCatalog(cat);
         });
       });
     };
@@ -1842,22 +2106,7 @@
 
     const customBtn = document.getElementById("btnSwapCustomApply");
     if (customBtn) {
-      customBtn.addEventListener("click", () => {
-        const customName = (document.getElementById("mSwapCustomName").value || "").trim();
-        if (!customName) {
-          showToast("Scrivi il nome dell'esercizio sostitutivo", "danger");
-          return;
-        }
-        const match = state.catalog.find(c => S.normalizeName(c.name) === S.normalizeName(customName));
-        applyTempSwap({
-          catalogId: match ? match.id : null,
-          name: match ? match.name : customName,
-          muscleGroup: match ? match.muscleGroup : targetMuscle,
-          restSec: match ? (match.defaultRestSec || rawEx.restSec || 90) : (rawEx.restSec || 90),
-          weightStep: match && match.weightStep != null ? match.weightStep : null,
-          defaultWeight: 0
-        });
-      });
+      customBtn.addEventListener("click", chooseCustom);
     }
   }
 
@@ -2577,7 +2826,7 @@
     const btnsHtml = acts.map(act => {
       const encoded = esc(JSON.stringify(act));
       const rawLabel = String(act.label || "");
-      const hasLeadingIcon = /^[⚡➕⏱️🔋🛡️📈📉🎯🔄]/.test(rawLabel);
+      const hasLeadingIcon = /^[⚡➕⏱️🔋🛡️📈📉🎯🔄🏁🏋️✏️⚠️]/.test(rawLabel);
       const displayLabel = hasLeadingIcon ? rawLabel : `⚡ ${rawLabel}`;
       return `
         <button type="button" class="btn-coach-act ${act.primary ? "primary" : ""} js-coach-action"
@@ -2641,6 +2890,7 @@
             </div>
           </div>
           ${renderCoachActionsHtml(ex.id, pendingActs, advice.reasoning, isLocked)}
+          ${renderCoachAlternativesHtml(ex, advice)}
         </div>
       `;
     }
@@ -2795,13 +3045,13 @@
             primary: true,
             label: remainingWorking === 1 ? "Applica alla serie rimasta" : `Applica alle ${remainingWorking} serie rimaste`
           }));
-        } else if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method") {
+        } else if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method" || a.type === "switch_stimulus" || a.type === "pick_alternative") {
           liveQuickActs.push(a);
         }
       });
     } else {
       rawActs.forEach(a => {
-        if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method") {
+        if (a.type === "adjust_rest" || a.type === "add_set" || a.type === "switch_method" || a.type === "switch_stimulus" || a.type === "pick_alternative") {
           liveQuickActs.push(a);
         }
       });
@@ -2823,6 +3073,7 @@
         <div class="ex-advice-reason">${esc(advice.reason)}</div>
         ${advice.diagnosticTip ? `<div class="ex-advice-tip">${esc(advice.diagnosticTip)}</div>` : ""}
         ${renderCoachActionsHtml(ex.id, liveQuickActs, advice.reasoning, isLocked)}
+        ${renderCoachAlternativesHtml(ex, advice)}
       </div>
     `;
   }
@@ -3104,13 +3355,16 @@
     const holdAttrs = holdEnabled
       ? 'readonly data-hold-edit="1" title="Tieni premuto 1,5 secondi per modificare"'
       : "";
+    const maxWeightNum = opts.maxWeight != null ? S.parseNum(opts.maxWeight) : 0;
+    const maxAttr = maxWeightNum > 0 ? ` data-max-weight="${esc(maxWeightNum)}"` : "";
+    const overMaxClass = (!isInt && maxWeightNum > 0 && S.parseNum(opts.value) > maxWeightNum + 0.001) ? " over-max" : "";
     return `
       <div class="${wrapClass}" data-step="${stepDelta}" data-int="${isInt ? "1" : "0"}">
         <button type="button" class="weight-step-btn minus js-w-step" data-delta="-${stepDelta}" aria-label="Diminuisci di ${stepDelta} ${unit}" ${disabledAttr}>
           <span>−</span>${subTag}
         </button>
-        <input ${idAttr} ${typeAttrs} ${disabledAttr} ${holdAttrs}
-          class="set-input weight-input ${esc(opts.inputClass || "")}${holdClass}"
+        <input ${idAttr} ${typeAttrs} ${disabledAttr} ${holdAttrs}${maxAttr}
+          class="set-input weight-input ${esc(opts.inputClass || "")}${holdClass}${overMaxClass}"
           value="${esc(weightInputValue(opts.value))}"
           placeholder="${esc(weightInputValue(opts.placeholder))}"
           aria-label="${esc(opts.ariaLabel || "Valore")}" />
@@ -3121,12 +3375,30 @@
     `;
   }
 
+  function updateWeightOverMaxClass(inp) {
+    if (!inp) return;
+    const maxW = S.parseNum(inp.dataset.maxWeight);
+    const over = !inp.classList.contains("js-r-in") && maxW > 0 && S.parseNum(inp.value) > maxW + 0.001;
+    inp.classList.toggle("over-max", over);
+  }
+
+  function warnWeightOverMax(inp) {
+    if (!inp) return;
+    const maxW = S.parseNum(inp.dataset.maxWeight);
+    if (!(maxW > 0)) return;
+    const val = S.parseNum(inp.value);
+    if (val > maxW + 0.001) {
+      showToast(`Peso ${formatDec(val)} kg oltre il massimo della macchina (${formatDec(maxW)} kg)`, "danger");
+    }
+  }
+
   function renderSingleSetItemHtml(ex, s, sIdx, extraLabel, isLocked) {
     const isWarmup = Boolean(s.warmup);
     const orm = isWarmup ? 0 : S.calcEpley1RM(s.weight, s.reps);
     const historicalPr = getBestHistorical1RM(ex);
     const setVol = Math.round(S.parseNum(s.weight) * Math.round(S.parseNum(s.reps)));
     const stepDelta = S.getExerciseWeightStep(ex);
+    const maxWeight = S.getExerciseMaxWeight(ex);
     const disAttr = isLocked ? "disabled" : "";
     return `
       <div class="set-item ${s.done ? "done" : ""} ${isWarmup ? "is-warmup" : ""}" data-mode="single" data-ex-id="${esc(ex.id)}" data-set-idx="${sIdx}" data-rest="${ex.restSec || 90}" data-ex-name="${esc(ex.name)}">
@@ -3140,6 +3412,7 @@
             value: s.weight,
             placeholder: ex.defaultWeight > 0 ? ex.defaultWeight : "kg",
             stepDelta,
+            maxWeight,
             holdToEdit: isHoldToEditEnabled(),
             disabled: isLocked,
             ariaLabel: `Kg serie ${sIdx + 1}`
@@ -3346,6 +3619,7 @@
                   ${allCardDone ? `<span class="badge badge-done-card">✓ Completato</span>` : ""}
                   <span class="badge ${getFocusBadgeClass(ex.focus)}">${esc(ex.focus || "Ipertrofia")}</span>
                   <span class="badge badge-muscle">${esc(ex.muscleGroup || "Altro")}</span>
+                  ${renderMaxWeightBadge(ex, setsData)}
                   ${!isSkipped ? renderExerciseDeltaBadge(ex, setsData) : ""}
                   ${(!isSkipped && !isLocked) ? `<button type="button" class="btn-skip-pill js-skip-ex" data-skip-ids="${esc(rawEx.id)}" title="Salta questo esercizio oggi">⏭️ Salta</button>` : ""}
                 </div>
@@ -3355,6 +3629,7 @@
                   ? `<button type="button" class="btn-rest-pill js-unskip-ex" data-skip-ids="${esc(rawEx.id)}">↩ Ripristina</button>`
                   : `
                     ${allCardDone ? `<button type="button" class="btn-collapse-toggle js-toggle-collapse" data-ex-id="${esc(rawEx.id)}">${isCollapsed ? "Espandi" : "Comprimi"}</button>` : ""}
+                    <button type="button" class="btn-icon js-edit-ex-perm" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Modifica esercizio nella scheda (permanente)" aria-label="Modifica esercizio nella scheda">✏️</button>
                     <button type="button" class="btn-icon js-temp-swap-ex" data-ex-id="${esc(rawEx.id)}" ${isLocked ? "disabled" : ""} title="Sostituisci esercizio solo per oggi (macchinario occupato)" aria-label="Sostituisci solo oggi">🔄</button>
                     <button type="button" class="btn-icon ${isLocked ? "locked" : ""} js-toggle-lock" data-lock-ids="${esc(rawEx.id)}" data-locked="${isLocked ? "1" : "0"}" title="${isLocked ? "Sblocca esercizio per correggere" : "Blocca dati esercizio"}" aria-label="${isLocked ? "Sblocca" : "Blocca"}">${isLocked ? "🔒" : "🔓"}</button>
                     <button type="button" class="btn-icon js-manual-rest" data-ex-ids="${esc(rawEx.id)}" data-rest="${ex.restSec || 90}" data-name="${esc(ex.name)}" title="Tap: avvia timer · Tieni premuto: regola recupero">
@@ -3422,6 +3697,13 @@
                     <span class="ex-param-txt">
                       <span class="ex-param-lbl">Nota</span>
                       <span class="ex-param-val">${ex.note ? "Modifica" : "+ Aggiungi"}</span>
+                    </span>
+                  </button>
+                  <button type="button" class="ex-param-slot js-edit-max-weight${renderMaxWeightBadge(ex, setsData).includes("badge-over-max") ? " is-warn" : ""}" data-ex-id="${esc(rawEx.id)}" title="Imposta il peso massimo della macchina">
+                    <span class="ex-param-ico">🏋️</span>
+                    <span class="ex-param-txt">
+                      <span class="ex-param-lbl">Max</span>
+                      <span class="ex-param-val">${S.getExerciseMaxWeight(ex) > 0 ? `${formatDec(S.getExerciseMaxWeight(ex))} kg ✎` : "—"}</span>
                     </span>
                   </button>
                 </div>
@@ -3503,6 +3785,7 @@
                   value: sA.weight,
                   placeholder: ex1.defaultWeight > 0 ? ex1.defaultWeight : "kg",
                   stepDelta: stepA,
+                  maxWeight: S.getExerciseMaxWeight(ex1),
                   holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex1.name} giro ${rIdx + 1}`
@@ -3537,6 +3820,7 @@
                   value: sB.weight,
                   placeholder: ex2.defaultWeight > 0 ? ex2.defaultWeight : "kg",
                   stepDelta: stepB,
+                  maxWeight: S.getExerciseMaxWeight(ex2),
                   holdToEdit: isHoldToEditEnabled(),
                   disabled: isSsLocked,
                   ariaLabel: `Kg ${ex2.name} giro ${rIdx + 1}`
@@ -3587,6 +3871,8 @@
                 ${allSsDone ? `<span class="badge badge-done-card">✓ Completato</span>` : ""}
                 <span class="badge badge-ss">🔗 SUPERSERIE · ${String(idx1 + 1).padStart(2, "0")} + ${String(idx2 + 1).padStart(2, "0")}</span>
                 <span class="badge badge-muscle">${esc(ex1.muscleGroup)} + ${esc(ex2.muscleGroup)}</span>
+                ${renderMaxWeightBadge(ex1, setsA)}
+                ${renderMaxWeightBadge(ex2, setsB)}
                 ${(!isSsSkipped && !isSsLocked) ? `<button type="button" class="btn-skip-pill js-skip-ex" data-skip-ids="${esc(ssLockIds)}" title="Salta questa superserie oggi">⏭️ Salta</button>` : ""}
               </div>
               <div class="ex-title-row" style="margin-bottom:5px;">
@@ -3661,6 +3947,10 @@
               <button type="button" class="btn-rest-pill js-temp-swap-ex" data-ex-id="${esc(rawEx2.id)}" ${ssDisAttr} title="Sostituisci B solo per oggi">🔄 B</button>
               <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx1.id)}">📝 Nota A</button>
               <button type="button" class="btn-rest-pill js-edit-note" data-ex-id="${esc(rawEx2.id)}">📝 Nota B</button>
+              <button type="button" class="btn-rest-pill js-edit-max-weight" data-ex-id="${esc(rawEx1.id)}" title="Peso massimo macchina A">🏋️ Max A ${S.getExerciseMaxWeight(ex1) > 0 ? `${formatDec(S.getExerciseMaxWeight(ex1))} kg` : "—"} ✎</button>
+              <button type="button" class="btn-rest-pill js-edit-max-weight" data-ex-id="${esc(rawEx2.id)}" title="Peso massimo macchina B">🏋️ Max B ${S.getExerciseMaxWeight(ex2) > 0 ? `${formatDec(S.getExerciseMaxWeight(ex2))} kg` : "—"} ✎</button>
+              <button type="button" class="btn-rest-pill js-edit-ex-perm" data-ex-id="${esc(rawEx1.id)}" ${isSsLocked ? "disabled" : ""} title="Modifica esercizio A nella scheda (permanente)">✏️ A</button>
+              <button type="button" class="btn-rest-pill js-edit-ex-perm" data-ex-id="${esc(rawEx2.id)}" ${isSsLocked ? "disabled" : ""} title="Modifica esercizio B nella scheda (permanente)">✏️ B</button>
             </div>
 
             <div class="sets-list ${isSsLocked ? "locked-inputs-area" : ""}">${roundsHtml}${extraHtml}</div>
@@ -3727,8 +4017,10 @@
 
       wIn.addEventListener("input", () => {
         draft.exercises[exId][setIdx].weight = wIn.value;
+        updateWeightOverMaxClass(wIn);
         refreshSingleRow();
       });
+      wIn.addEventListener("change", () => warnWeightOverMax(wIn));
       rIn.addEventListener("input", () => {
         draft.exercises[exId][setIdx].reps = rIn.value;
         refreshSingleRow();
@@ -3823,7 +4115,8 @@
         updateLiveExerciseAdviceDOM(routine, draft, exBId);
       }
 
-      wA.addEventListener("input", () => { draft.exercises[exAId][rIdx].weight = wA.value; refreshPairRows(); });
+      wA.addEventListener("input", () => { draft.exercises[exAId][rIdx].weight = wA.value; updateWeightOverMaxClass(wA); refreshPairRows(); });
+      wA.addEventListener("change", () => warnWeightOverMax(wA));
       rA.addEventListener("input", () => { draft.exercises[exAId][rIdx].reps = rA.value; refreshPairRows(); });
       rirA.addEventListener("change", () => {
         draft.exercises[exAId][rIdx].rir = rirA.value;
@@ -3832,7 +4125,8 @@
         updateLiveExerciseAdviceDOM(routine, draft, exAId);
       });
 
-      wB.addEventListener("input", () => { draft.exercises[exBId][rIdx].weight = wB.value; refreshPairRows(); });
+      wB.addEventListener("input", () => { draft.exercises[exBId][rIdx].weight = wB.value; updateWeightOverMaxClass(wB); refreshPairRows(); });
+      wB.addEventListener("change", () => warnWeightOverMax(wB));
       rB.addEventListener("input", () => { draft.exercises[exBId][rIdx].reps = rB.value; refreshPairRows(); });
       rirB.addEventListener("change", () => {
         draft.exercises[exBId][rIdx].rir = rirB.value;
@@ -3908,9 +4202,14 @@
         } else if (inp.placeholder && !isNaN(parseFloat(inp.placeholder))) {
           base = S.parseNum(inp.placeholder);
         }
-        const next = isInt
+        let next = isInt
           ? Math.max(0, Math.round(base + delta))
           : Math.max(0, Math.round((base + delta) * 100) / 100);
+        const maxW = !isInt ? S.parseNum(inp.dataset.maxWeight) : 0;
+        if (maxW > 0 && next > maxW + 0.001) {
+          next = maxW;
+          showToast(`Peso massimo macchina: ${formatDec(maxW)} kg`, "info");
+        }
         inp.value = weightInputValue(next);
         inp.dispatchEvent(new Event("input", { bubbles: true }));
       });
@@ -4096,6 +4395,28 @@
       const guideBtn = target.closest(".js-open-methods-guide");
       if (guideBtn) {
         openTrainingMethodsGuideModal();
+        return;
+      }
+
+      const altBtn = target.closest(".js-coach-alt");
+      if (altBtn) {
+        const rawEx = routine.exercises.find(x => x.id === altBtn.dataset.exId);
+        const cat = state.catalog.find(c => c.id === altBtn.dataset.catId);
+        if (rawEx && cat) openAlternativeChoiceModal(routine, draft, rawEx, cat);
+        return;
+      }
+
+      const maxBtn = target.closest(".js-edit-max-weight");
+      if (maxBtn) {
+        const rawEx = routine.exercises.find(x => x.id === maxBtn.dataset.exId);
+        if (rawEx) openEditMaxWeightModal(routine, draft, rawEx);
+        return;
+      }
+
+      const permEditBtn = target.closest(".js-edit-ex-perm");
+      if (permEditBtn) {
+        const rawEx = routine.exercises.find(x => x.id === permEditBtn.dataset.exId);
+        if (rawEx) openExerciseModal(routine, rawEx);
         return;
       }
 
@@ -4810,6 +5131,7 @@
             <div class="ex-badges" style="margin-bottom:5px;">
               <span class="badge ${getFocusBadgeClass(ex.focus)}">${esc(ex.focus)}</span>
               <span class="badge badge-muscle">${esc(ex.muscleGroup || "Altro")}</span>
+              ${S.getExerciseMaxWeight(ex) > 0 ? `<span class="badge badge-max-weight">🏋️ Max ${formatDec(S.getExerciseMaxWeight(ex))} kg</span>` : ""}
             </div>
             <div style="font-size:0.78rem; color:var(--text-muted);">
               ${ex.sets} × ${esc(ex.repsTarget)} · Base: ${ex.defaultWeight > 0 ? formatDec(ex.defaultWeight) + " kg" : "Da calibrare"} · Rec: ${ex.restSec}s
@@ -4847,6 +5169,7 @@
     const initMuscle = existingEx ? existingEx.muscleGroup : "Altro";
     const initName = existingEx ? existingEx.name : "";
     const initStep = existingEx ? S.getExerciseWeightStep(existingEx) : S.getExerciseWeightStep(initMuscle, initName);
+    const initMaxWeight = existingEx ? S.getExerciseMaxWeight(existingEx) : null;
 
     openModal({
       title: isEdit ? "Modifica Esercizio" : "Aggiungi Esercizio",
@@ -4928,6 +5251,11 @@
           </div>
         </div>
         <div class="form-group">
+          <label class="form-label" for="mExMaxWeight">Peso massimo macchina (kg)</label>
+          <input id="mExMaxWeight" class="input-field" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${initMaxWeight > 0 ? esc(weightInputValue(initMaxWeight)) : ""}" placeholder="Vuoto = nessun limite" />
+          <div style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Raggiunto il massimo, GymCoach non propone aumenti oltre il limite e consiglia Ipertrofia o un esercizio alternativo stesso muscolo. Vuoto = nessun limite.</div>
+        </div>
+        <div class="form-group">
           <label class="form-label" for="mExNote">Nota fissa (opzionale)</label>
           <input id="mExNote" class="input-field" type="text" value="${esc(existingEx ? existingEx.note : "")}" placeholder="Es. Testa i 90 kg, presa neutra..." />
         </div>
@@ -4961,6 +5289,13 @@
               : "auto";
             const customStepRaw = document.getElementById("mExWeightStep") ? S.parseNum(document.getElementById("mExWeightStep").value) : 0;
             const customWeightStep = customStepRaw > 0 ? Math.round(customStepRaw * 100) / 100 : null;
+            const maxWeightInput = document.getElementById("mExMaxWeight");
+            const parsedMax = parseMaxWeightInputValue(maxWeightInput ? maxWeightInput.value : "");
+            if (!parsedMax.valid) {
+              showToast("Inserisci un peso massimo valido (kg) oppure lascia vuoto", "danger");
+              return true;
+            }
+            const maxWeight = parsedMax.value;
             const note = document.getElementById("mExNote").value.trim();
             const catSelVal = document.getElementById("mCatSelect").value;
 
@@ -4987,6 +5322,7 @@
                     defaultStimulus: stimulus,
                     note
                   };
+                  if (maxWeight != null) createdCat.maxWeight = maxWeight;
                   state.catalog.push(createdCat);
                   nextCatalogId = createdCat.id;
                 }
@@ -5002,6 +5338,7 @@
                 stimulus,
                 progressionMethod,
                 weightStep: customWeightStep,
+                maxWeight,
                 sets,
                 repsTarget,
                 defaultWeight,
@@ -5012,6 +5349,9 @@
               if (customWeightStep !== null || prevCustomStep !== null) {
                 S.syncExerciseWeightStep(state, existingEx, customWeightStep);
               }
+              if (syncCat) {
+                S.syncExerciseMaxWeight(state, existingEx, maxWeight);
+              }
 
               if (!switchedCatalog && syncCat && existingEx.catalogId) {
                 const catEntry = state.catalog.find(c => c.id === existingEx.catalogId);
@@ -5020,12 +5360,16 @@
                   catEntry.muscleGroup = muscleGroup;
                   catEntry.defaultRestSec = restSec;
                   catEntry.defaultStimulus = stimulus;
+                  catEntry.maxWeight = maxWeight;
                   catEntry.note = note;
                   S.syncCatalogItemReferences(state, catEntry);
                 }
               }
 
               const draft = state.drafts[routine.id];
+              if (draft && draft.tempSwaps && draft.tempSwaps[existingEx.id]) {
+                delete draft.tempSwaps[existingEx.id];
+              }
               if (draft && Array.isArray(draft.exercises[existingEx.id])) {
                 const arr = draft.exercises[existingEx.id];
                 const defaultReps = S.extractTargetRepsDefault(repsTarget);
@@ -5067,6 +5411,7 @@
                     defaultStimulus: stimulus,
                     note
                   };
+                  if (maxWeight != null) newCat.maxWeight = maxWeight;
                   state.catalog.push(newCat);
                   catalogId = newCat.id;
                 }
@@ -5081,6 +5426,7 @@
                 stimulus,
                 progressionMethod,
                 weightStep: customWeightStep,
+                maxWeight,
                 sets,
                 repsTarget,
                 defaultWeight,
@@ -5111,6 +5457,7 @@
     const repsIn = document.getElementById("mExReps");
     const weightIn = document.getElementById("mExWeight");
     const weightStepIn = document.getElementById("mExWeightStep");
+    const maxWeightIn = document.getElementById("mExMaxWeight");
     const restIn = document.getElementById("mExRest");
     const noteIn = document.getElementById("mExNote");
     const stepHint = document.getElementById("mExStepHint");
@@ -5215,6 +5562,10 @@
       repsIn.value = preset.repsTarget;
       restIn.value = String(cat.defaultRestSec || preset.restSec);
       noteIn.value = cat.note || "";
+      if (maxWeightIn) {
+        const catMax = S.getExerciseMaxWeight(cat);
+        maxWeightIn.value = catMax > 0 ? weightInputValue(catMax) : "";
+      }
 
       if (preset.suggestedWeight > 0) {
         weightIn.value = weightInputValue(preset.suggestedWeight);
@@ -5380,7 +5731,7 @@
           <div>
             <div style="font-weight:800; font-size:0.9rem;">${esc(c.name)}</div>
             <div style="font-size:0.76rem; color:var(--text-muted);">
-              ${esc(c.muscleGroup)} · ${esc(c.defaultStimulus)} · Rec ${c.defaultRestSec}s
+              ${esc(c.muscleGroup)} · ${esc(c.defaultStimulus)} · Rec ${c.defaultRestSec}s${S.getExerciseMaxWeight(c) > 0 ? ` · Max ${formatDec(S.getExerciseMaxWeight(c))} kg` : ""}
             </div>
             ${c.note ? `<div style="font-size:0.74rem; color:#fde68a;">${esc(c.note)}</div>` : ""}
           </div>
@@ -5445,6 +5796,7 @@
 
   function openCatalogItemModal(existingItem) {
     const isEdit = Boolean(existingItem);
+    const cInitMax = existingItem ? S.getExerciseMaxWeight(existingItem) : null;
     openModal({
       title: isEdit ? "Modifica nel Catalogo" : "Nuovo nel Catalogo",
       bodyHtml: `
@@ -5471,6 +5823,10 @@
           <label class="form-label" for="cItemRest">Recupero default (secondi)</label>
           <input id="cItemRest" class="input-field" type="number" min="10" step="5" inputmode="numeric" value="${existingItem ? existingItem.defaultRestSec : 90}" />
         </div>
+        <div class="form-group">
+          <label class="form-label" for="cItemMaxWeight">Peso massimo macchina (kg)</label>
+          <input id="cItemMaxWeight" class="input-field" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${cInitMax > 0 ? esc(weightInputValue(cInitMax)) : ""}" placeholder="Vuoto = nessun limite" />
+        </div>
         <div class="form-group" style="margin-bottom:0;">
           <label class="form-label" for="cItemNote">Nota fissa (opzionale)</label>
           <input id="cItemNote" class="input-field" type="text" value="${esc(existingItem ? existingItem.note : "")}" />
@@ -5490,21 +5846,30 @@
             const muscleGroup = document.getElementById("cItemMuscle").value;
             const defaultStimulus = document.getElementById("cItemStim").value;
             const defaultRestSec = Math.max(10, Math.round(S.parseNum(document.getElementById("cItemRest").value)) || 90);
+            const parsedCatMax = parseMaxWeightInputValue(document.getElementById("cItemMaxWeight").value);
+            if (!parsedCatMax.valid) {
+              showToast("Inserisci un peso massimo valido (kg) oppure lascia vuoto", "danger");
+              return true;
+            }
+            const maxWeight = parsedCatMax.value;
             const note = document.getElementById("cItemNote").value.trim();
 
             if (isEdit) {
-              Object.assign(existingItem, { name, muscleGroup, defaultStimulus, defaultRestSec, note });
+              Object.assign(existingItem, { name, muscleGroup, defaultStimulus, defaultRestSec, maxWeight, note });
               S.syncCatalogItemReferences(state, existingItem);
+              S.syncExerciseMaxWeight(state, { catalogId: existingItem.id, name }, maxWeight);
               showToast("Catalogo, schede e storico aggiornati!", "success");
             } else {
-              state.catalog.push({
+              const newCatItem = {
                 id: S.uid("cat"),
                 name,
                 muscleGroup,
                 defaultStimulus,
                 defaultRestSec,
                 note
-              });
+              };
+              if (maxWeight != null) newCatItem.maxWeight = maxWeight;
+              state.catalog.push(newCatItem);
               showToast("Aggiunto al catalogo!", "success");
             }
             persist();
@@ -7206,6 +7571,9 @@
           };
           if (S.parseNum(ex.weightStep) > 0) {
             entry.weightStep = Math.round(S.parseNum(ex.weightStep) * 100) / 100;
+          }
+          if (ex.maxWeight != null) {
+            entry.maxWeight = S.normalizeMaxWeight(ex.maxWeight);
           }
           state.catalog.push(entry);
         }
