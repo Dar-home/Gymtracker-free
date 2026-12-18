@@ -1,6 +1,6 @@
 {
   "name": "gymtracker-abc",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "GymTracker ABC - App allenamenti Full Body A-B-C offline con Capacitor Android",
   "scripts": {

@@ -647,7 +647,7 @@
       {
         id: "routine_a",
         name: "Lunedì — Giorno A",
-        subtitle: "Forza: Gambe e Tirata | Volume: Petto, Alta schiena e Braccia",
+        subtitle: "Forza: Gambe e Tirata | Volume: Petto, Alta schiena, Braccia e Polpacci",
         stimulus: "Misto",
         exercises: [
           { id: "ex_a1", catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–6", defaultWeight: 170, restSec: 180, supersetGroupId: null, note: "" },
@@ -655,6 +655,7 @@
           { id: "ex_a3", catalogId: "cat_chest_inc", name: "Chest Press Inclinata", muscleGroup: "Petto", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 65, restSec: 120, supersetGroupId: null, note: "65–70 kg" },
           { id: "ex_a4", catalogId: "cat_upper_back", name: "Upper Back / Rematore gomiti aperti", muscleGroup: "Schiena", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 65, restSec: 90, supersetGroupId: null, note: "" },
           { id: "ex_a5", catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 60, restSec: 90, supersetGroupId: null, note: "" },
+          { id: "ex_a10", catalogId: "cat_calf", name: "Calf alla Leg Press (polpacci)", muscleGroup: "Polpacci", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 60, supersetGroupId: null, note: "Da calibrare" },
           { id: "ex_a6", catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 9, restSec: 75, supersetGroupId: null, note: "8–10 kg per lato" },
           { id: "ex_a7", catalogId: "cat_curl_macc", name: "Curl bicipiti (macchina o cavo)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 32, restSec: 90, supersetGroupId: "ss_a1", note: "" },
           { id: "ex_a8", catalogId: "cat_pushdown_barra", name: "Pushdown tricipiti al cavo (barra)", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10", defaultWeight: 22.5, restSec: 90, supersetGroupId: "ss_a1", note: "" },
@@ -664,7 +665,7 @@
       {
         id: "routine_b",
         name: "Mercoledì — Giorno B",
-        subtitle: "Forza: Petto, Low Row e Spalle | Volume: Affondi, Quadricipiti e Braccia",
+        subtitle: "Forza: Petto, Low Row e Spalle | Volume: Gambe, Femorali e Braccia",
         stimulus: "Misto",
         exercises: [
           { id: "ex_b1", catalogId: "cat_chest_orizz", name: "Chest Press Orizzontale", muscleGroup: "Petto", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–6", defaultWeight: 85, restSec: 180, supersetGroupId: null, note: "" },
@@ -672,6 +673,7 @@
           { id: "ex_b3", catalogId: "cat_shoulder_press", name: "Shoulder Press (macchina)", muscleGroup: "Spalle", focus: "Forza", stimulus: "Forza", sets: 4, repsTarget: "5–7", defaultWeight: 42, restSec: 150, supersetGroupId: null, note: "" },
           { id: "ex_b4", catalogId: "cat_affondi", name: "Affondi sul posto al Multipower (o manubri)", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "8–10/gamba", defaultWeight: 0, restSec: 120, supersetGroupId: null, note: "Da calibrare" },
           { id: "ex_b5", catalogId: "cat_leg_ext", name: "Leg Extension", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 65, restSec: 90, supersetGroupId: null, note: "" },
+          { id: "ex_b9", catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "" },
           { id: "ex_b6", catalogId: "cat_curl_manubri", name: "Curl manubri (o cavo basso)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 14, restSec: 90, supersetGroupId: "ss_b1", note: "" },
           { id: "ex_b7", catalogId: "cat_french_press", name: "French Press / Estensioni sopra testa al cavo", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: "ss_b1", note: "" },
           { id: "ex_b8", catalogId: "cat_calf", name: "Calf alla Leg Press (polpacci)", muscleGroup: "Polpacci", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 60, supersetGroupId: null, note: "Da calibrare" }
@@ -680,7 +682,7 @@
       {
         id: "routine_c",
         name: "Venerdì — Giorno C",
-        subtitle: "Forza/Ipertrofia mista: Gambe, Petto, High Row e Braccia",
+        subtitle: "Forza/Ipertrofia mista: Gambe, Petto, High Row, Braccia e Core",
         stimulus: "Misto",
         exercises: [
           { id: "ex_c1", catalogId: "cat_leg_press", name: "Leg Press", muscleGroup: "Quadricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 4, repsTarget: "8–10", defaultWeight: 155, restSec: 150, supersetGroupId: null, note: "155–160 kg" },
@@ -691,7 +693,8 @@
           { id: "ex_c6", catalogId: "cat_leg_curl", name: "Leg Curl", muscleGroup: "Femorali/Glutei", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 55, restSec: 90, supersetGroupId: null, note: "55–60 kg" },
           { id: "ex_c7", catalogId: "cat_alzate_lat", name: "Alzate laterali (cavo o macchina)", muscleGroup: "Spalle", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 9, restSec: 60, supersetGroupId: null, note: "8–10 kg per lato" },
           { id: "ex_c8", catalogId: "cat_curl_martello", name: "Curl a martello al cavo (corda)", muscleGroup: "Bicipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: "ss_c1", note: "" },
-          { id: "ex_c9", catalogId: "cat_pushdown_corda", name: "Pushdown tricipiti con corda", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: "ss_c1", note: "20–22.5 kg" }
+          { id: "ex_c9", catalogId: "cat_pushdown_corda", name: "Pushdown tricipiti con corda", muscleGroup: "Tricipiti", focus: "Ipertrofia", stimulus: "Ipertrofia", sets: 3, repsTarget: "10–12", defaultWeight: 20, restSec: 90, supersetGroupId: "ss_c1", note: "20–22.5 kg" },
+          { id: "ex_c10", catalogId: "cat_crunch", name: "Crunch al cavo / Abdominal Machine", muscleGroup: "Core", focus: "Core", stimulus: "Ipertrofia", sets: 3, repsTarget: "12–15", defaultWeight: 0, restSec: 60, supersetGroupId: null, note: "Da calibrare" }
         ]
       }
     ];

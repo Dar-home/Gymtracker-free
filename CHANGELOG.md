@@ -2,6 +2,14 @@
 
 Tutte le versioni tracciabili dell'APK e della PWA. Il numero di build coincide con `android/app/build.gradle` (`versionCode`), con `APP_BUILD` in `www/js/app.js` e con il tag Git `v<versione>-build<versionCode>`.
 
+## [1.2.1] - 2026-12-18 - Build 5
+
+- `versionCode` 5, `versionName` 1.2.1, `APP_BUILD` `1.2.1 (2026-12-18.1)`, cache service worker `gymtracker-abc-v36`, schema dati `v4`.
+- **Riprendi da immediato**: pulsante “Riprendi · …”/“Prossimo · …”, banner di recovery “Riprendi”, riapertura seduta dallo storico e import backup con sessione attiva portano subito la schermata sull’esercizio corretto (primo o ultimo) sotto l’header sticky; scroll istantaneo con calcolo del margine e clamp ai bordi del documento.
+- **Header sticky ripristinato**: `overflow-x: clip` su `html, body` (con fallback `hidden`) non crea più un contenitore di scorrimento che annullava `position: sticky`; `fadeIn` ora agisce solo sull’opacità per non spostare il contenuto durante il cambio tab.
+- **Schede predefinite riequilibrate**: Giorno A + Calf alla Leg Press (3×12–15) → 10 esercizi / 32 serie; Giorno B + Leg Curl (3×10–12) → 9 esercizi / 30 serie; Giorno C + Crunch al cavo / Abdominal Machine (3×12–15) → 10 esercizi / 31 serie. Volume settimanale diretto: Core 6 (MEV 4), Polpacci 6 (MEV 6), Femorali/Glutei 9 (MEV 6); tutti i gruppi almeno a MEV. Le schede già salvate non vengono modificate automaticamente (usare “Ripristina A-B-C” per riapplicare i default).
+- **Test**: nuovo `tests/resume_jump_test.js` (scroll primo/ultimo esercizio, clamp, header sticky) e `tests/default_routines_balance_test.js` (composizione schede, adiacenza superserie, copertura e MEV settimanali). `npm test`: 11 file superati.
+
 ## [1.2.0] - 2026-12-17 - Build 4
 
 - `versionCode` 4, `versionName` 1.2.0, `APP_BUILD` `1.2.0 (2026-12-17.1)`, cache service worker `gymtracker-abc-v35`, schema dati `v4`.

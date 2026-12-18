@@ -82,7 +82,8 @@
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
       min-height: 100%;
-      overflow-x: hidden;
+      overflow-x: hidden; /* fallback per browser senza supporto a clip */
+      overflow-x: clip;   /* non crea un contenitore di scorrimento: mantiene sticky l'header */
     }
 
     button, input, select, textarea {
@@ -200,8 +201,8 @@
     }
 
     @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
+      from { opacity: 0; }
+      to { opacity: 1; }
     }
 
     /* ==========================================================================

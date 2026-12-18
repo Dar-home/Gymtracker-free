@@ -9,7 +9,7 @@
   const C = global.GymCoach;
   const PT = global.GymTrainer || null;
   const ASK = global.GymAsk || null;
-  const APP_BUILD = "1.2.0 (2026-12-17.1)";
+  const APP_BUILD = "1.2.1 (2026-12-18.1)";
   const HOLD_TO_EDIT_MS = 1500;
   const BACKUP_ROTATION_PREFIX = "gymtracker-abc-backup-";
   const BACKUP_ROTATION_KEEP = 3;
@@ -1094,6 +1094,7 @@
       renderRecoveryBanner();
       switchTab("train");
       updateTimersUI();
+      jumpToNextPendingExercise();
     });
 
     document.getElementById("btnRecoveryDiscard").addEventListener("click", () => {
@@ -1435,6 +1436,55 @@
     syncJumpNextFabVisibility();
   }
 
+  // Calcola lo scroll verticale per portare un elemento subito sotto l'header sticky,
+  // rispettando il bordo del documento (primo esercizio in alto, ultimo in fondo).
+  function computeJumpScrollTop(targetAbsTop, headerHeight, viewportHeight, docScrollHeight, gap) {
+    const absTop = Number(targetAbsTop) || 0;
+    const headerH = Math.max(0, Number(headerHeight) || 0);
+    const viewH = Math.max(0, Number(viewportHeight) || 0);
+    const docH = Math.max(viewH, Number(docScrollHeight) || 0);
+    const gapNum = gap == null ? 14 : Number(gap);
+    const margin = Number.isFinite(gapNum) ? Math.max(0, gapNum) : 14;
+    const maxScroll = Math.max(0, docH - viewH);
+    const desired = absTop - headerH - margin;
+    return Math.max(0, Math.min(maxScroll, Math.round(desired)));
+  }
+
+  function getStickyHeaderHeight() {
+    const header = document.querySelector ? document.querySelector(".app-header") : null;
+    if (!header || typeof header.getBoundingClientRect !== "function") return 0;
+    let position = "sticky";
+    try {
+      if (global.getComputedStyle) position = global.getComputedStyle(header).position || position;
+    } catch {
+      position = "static";
+    }
+    if (position !== "sticky" && position !== "fixed") return 0;
+    return Math.max(0, header.getBoundingClientRect().height || 0);
+  }
+
+  function scrollElementBelowHeader(el, gap) {
+    if (!el || typeof el.getBoundingClientRect !== "function") return 0;
+    const rect = el.getBoundingClientRect();
+    const scrollY = typeof global.scrollY === "number" ? global.scrollY : (global.pageYOffset || 0);
+    const root = document.documentElement || document.body;
+    const docH = root ? (root.scrollHeight || 0) : 0;
+    const top = computeJumpScrollTop(
+      rect.top + scrollY,
+      getStickyHeaderHeight(),
+      global.innerHeight || 0,
+      docH,
+      gap == null ? 14 : gap
+    );
+    if (typeof global.scrollTo === "function") {
+      const left = typeof global.scrollX === "number" ? global.scrollX : (global.pageXOffset || 0);
+      global.scrollTo({ top, left, behavior: "auto" });
+    } else if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "start", behavior: "auto" });
+    }
+    return top;
+  }
+
   function jumpToNextPendingExercise() {
     if (currentTab !== "train") {
       switchTab("train");
@@ -1460,9 +1510,9 @@
     const el = document.querySelector(target.selector);
     if (!el) return;
     hapticTap(10);
-    if (typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-    }
+    // Posizionamento immediato sotto l'header sticky: niente scroll animato lungo
+    // tutta la pagina, così l'esercizio corretto è già in cima appena si tocca "Riprendi".
+    scrollElementBelowHeader(el, 14);
     el.classList.remove("card-jump-highlight");
     void el.offsetWidth;
     el.classList.add("card-jump-highlight");
@@ -7012,6 +7062,7 @@
     persist();
     renderRecoveryBanner();
     switchTab("train");
+    jumpToNextPendingExercise();
     showToast(`Seduta del ${formatDateIT(sess.dateISO)} riaperta in Allenamento!`, "success");
     return true;
   }
@@ -9115,6 +9166,7 @@
             renderRecoveryBanner();
             if (activeSummary) {
               switchTab("train");
+              jumpToNextPendingExercise();
             } else {
               renderCurrentTab();
             }
@@ -9825,6 +9877,7 @@
     unskipExercises,
     getNextRoutineIdInCycle,
     openPersonalTrainerModal,
-    findNextPendingTrainTarget
+    findNextPendingTrainTarget,
+    computeJumpScrollTop
   };
 })(window);
